@@ -1,0 +1,10 @@
+{
+  "pipeline": "daily-metrics",
+  "version": "1.0",
+  "required_columns": [
+    "date",
+    "region",
+    "revenue",
+    "orders"
+  ]
+}

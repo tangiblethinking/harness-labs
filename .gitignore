@@ -14,8 +14,8 @@ venv/
 .codegraph/
 .cursor/
 run-output/
+public/
+.vercel/
 
 sample_chapters/
 scripts/
-
-.vercel/

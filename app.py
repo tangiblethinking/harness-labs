@@ -1,4 +1,4 @@
-"""Single WSGI entrypoint for the Harness labs web interface on Vercel."""
+"""Single WSGI entrypoint for the Harness Wizard and labs on Vercel."""
 
 from __future__ import annotations
 
@@ -10,20 +10,49 @@ import traceback
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable, Iterable
-from urllib.parse import parse_qs
 from wsgiref.simple_server import make_server
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from api._common import labs_payload, run_payload  # noqa: E402
+from harnesslab.labs import run_all_labs  # noqa: E402
+from harnesslab.site import render_chapter, render_index  # noqa: E402
 
-PUBLIC = (ROOT / "public").resolve()
+WEB = (ROOT / "web").resolve()
+API_DIR = (ROOT / "api").resolve()
+LICENSE_FILE = (ROOT / "LICENSE").resolve()
 
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("text/plain", ".py")
+mimetypes.add_type("text/plain", ".txt")
+
+_LAB_CACHE: dict[str, tuple[str, bytes]] | None = None
+
+
+def _get_lab_pages() -> dict[str, tuple[str, bytes]]:
+    global _LAB_CACHE
+    if _LAB_CACHE is not None:
+        return _LAB_CACHE
+    results = run_all_labs()
+    pages: dict[str, tuple[str, bytes]] = {
+        "labs": ("text/html; charset=utf-8", render_index(results).encode("utf-8")),
+        "labs.html": ("text/html; charset=utf-8", render_index(results).encode("utf-8")),
+        "results.json": (
+            "application/json; charset=utf-8",
+            (json.dumps([r.to_dict() for r in results], indent=2, sort_keys=True) + "\n").encode("utf-8"),
+        ),
+    }
+    for r in results:
+        html_bytes = render_chapter(r).encode("utf-8")
+        json_bytes = (json.dumps(r.to_dict(), indent=2, sort_keys=True) + "\n").encode("utf-8")
+        pages[r.chapter] = ("text/html; charset=utf-8", html_bytes)
+        pages[f"{r.chapter}.html"] = ("text/html; charset=utf-8", html_bytes)
+        pages[f"{r.chapter}.json"] = ("application/json; charset=utf-8", json_bytes)
+    _LAB_CACHE = pages
+    return pages
 
 
 def _json(status: int, payload: dict[str, Any]) -> tuple[int, str, bytes]:
@@ -31,78 +60,83 @@ def _json(status: int, payload: dict[str, Any]) -> tuple[int, str, bytes]:
     return status, "application/json; charset=utf-8", body
 
 
-def _static(path: str) -> tuple[int, str, bytes]:
-    relative = path.lstrip("/")
-    if relative.startswith("public/"):
-        relative = relative[len("public/"):]
-    if relative in ("", "index.html"):
-        relative = "index.html"
-    if "\x00" in relative or "\\" in relative:
+def _serve_file(path: Path, force_type: str | None = None) -> tuple[int, str, bytes]:
+    mime = force_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    if mime.startswith("text/") or mime in ("application/json", "image/svg+xml"):
+        mime = f"{mime}; charset=utf-8"
+    return 200, mime, path.read_bytes()
+
+
+def _strip_base(raw_path: str) -> str:
+    path = raw_path or "/"
+    if path == "/harness":
+        return "/"
+    if path.startswith("/harness/"):
+        return path[len("/harness"):]
+    return path
+
+
+def _dispatch(method: str, raw_path: str) -> tuple[int, str, bytes]:
+    if method not in ("GET", "HEAD"):
+        return _json(405, {"error": "method not allowed"})
+
+    path = _strip_base(raw_path)
+    rel = path.lstrip("/")
+
+    if rel == "favicon.ico":
+        return 204, "image/x-icon", b""
+
+    if rel in ("", "index.html"):
+        return _serve_file(WEB / "index.html", "text/html")
+
+    if rel == "analysis-instruction.txt":
+        return _serve_file(API_DIR / "analysis-instruction.txt", "text/plain")
+
+    if rel == "LICENSE":
+        if LICENSE_FILE.is_file():
+            return _serve_file(LICENSE_FILE, "text/plain")
         return _json(404, {"error": "not found"})
-    parts = relative.split("/")
+
+    lab_pages = _get_lab_pages()
+    if rel in lab_pages:
+        mime, body = lab_pages[rel]
+        return 200, mime, body
+
+    if "\x00" in rel or "\\" in rel:
+        return _json(404, {"error": "not found"})
+    parts = rel.split("/")
     if any(part in ("", ".", "..") or part.startswith(".") for part in parts):
         return _json(404, {"error": "not found"})
-    target = PUBLIC.joinpath(*parts).resolve()
-    if not target.is_relative_to(PUBLIC) or not target.is_file():
-        return _json(404, {"error": "not found"})
-    content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-    if content_type.startswith("text/") or content_type == "application/javascript":
-        content_type += "; charset=utf-8"
-    return 200, content_type, target.read_bytes()
+
+    target = WEB.joinpath(*parts).resolve()
+    if target.is_relative_to(WEB) and target.is_file():
+        return _serve_file(target)
+
+    return _json(404, {"error": "not found"})
 
 
-def _route(path: str, query: str) -> tuple[int, str, bytes]:
-    is_prefixed = path == "/harness" or path.startswith("/harness/")
-    if is_prefixed:
-        path = path[len("/harness"):] or "/"
-    if path == "/favicon.ico":
-        return 204, "image/x-icon", b""
-    if path in ("/api/labs", "/api/labs/"):
-        return _json(200, labs_payload())
-    if path in ("/api/run", "/api/run/"):
-        values = parse_qs(query, keep_blank_values=True).get("lab")
-        status, payload = run_payload(values[0] if values else None)
-        return _json(status, payload)
-    if path == "/api" or path.startswith("/api/"):
-        return _json(404, {"error": "not found"})
-    return _static(path)
-
-
-def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
+def app(
+    environ: dict[str, Any],
+    start_response: Callable[[str, list[tuple[str, str]]], Any],
+) -> Iterable[bytes]:
     method = environ.get("REQUEST_METHOD", "GET").upper()
     raw_path = environ.get("PATH_INFO", "/") or "/"
     try:
-        path = raw_path.encode("latin-1").decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError):
-        path = raw_path
+        status, content_type, body = _dispatch(method, raw_path)
+    except Exception as exc:  # pragma: no cover
+        status, content_type, body = _json(500, {"error": str(exc), "detail": traceback.format_exc()})
 
-    extra: list[tuple[str, str]] = []
-    if method not in ("GET", "HEAD"):
-        status, content_type, body = _json(405, {"error": "method not allowed; use GET or HEAD"})
-        extra.append(("Allow", "GET, HEAD"))
-    else:
-        try:
-            status, content_type, body = _route(path, environ.get("QUERY_STRING", ""))
-        except Exception:
-            traceback.print_exc()
-            status, content_type, body = _json(500, {"error": "internal server error"})
-
+    reason = HTTPStatus(status).phrase
     headers = [
+        ("Content-Type", content_type),
         ("Content-Length", str(len(body))),
-        ("Cache-Control", "no-store"),
-        ("X-Content-Type-Options", "nosniff"),
-        *extra,
+        ("Cache-Control", "no-store" if content_type.startswith("application/json") else "public, max-age=300"),
     ]
-    if status != 204:
-        headers.insert(0, ("Content-Type", content_type))
-    if content_type.startswith("application/json"):
-        headers.append(("Access-Control-Allow-Origin", "*"))
-    start_response(f"{status} {HTTPStatus(status).phrase}", headers)
+    start_response(f"{status} {reason}", headers)
     return [b"" if method == "HEAD" else body]
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     port = int(os.environ.get("PORT", "8000"))
-    with make_server("127.0.0.1", port, app) as server:
-        print(f"Serving Harness labs at http://127.0.0.1:{port}")
-        server.serve_forever()
+    print(f"Serving Harness Wizard at http://127.0.0.1:{port}/")
+    make_server("127.0.0.1", port, app).serve_forever()

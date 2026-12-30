@@ -1,119 +1,53 @@
-# **Harness-Engineering-Design-Patterns**
+# Harness Wizard & Engineering Design Patterns
 
-Harness-Engineering-Design-Patterns is the public companion lab repository for **Harness Engineering: Design Patterns for Securing Long-Horizon Multi-Agent AI Systems** by Ken Huang.
+Create and install enforceable rules and automated guardrails for **any** project's AI agent — web apps, APIs, Python data pipelines, documentation sites, or brand-content repositories.
 
-The book argues that the decisive artifact in production agentic AI is not a clever prompt, a single model, or a single guardrail. The decisive artifact is the harness: the control plane that mediates what agents may know, remember, decide, delegate, execute, observe, resume, and improve. This repository turns that argument into runnable code. Each chapter has an executable scenario, a teaching README, and a deterministic result object that records what the harness allowed, blocked, escalated, or preserved as evidence.
+## What you enter and what you get
 
-The labs are deliberately dependency-free so that a student can run them with a normal Python installation and no cloud account, no paid model API, no live secrets, and no vendor-specific setup. That constraint is important. A production harness may integrate identity providers, model gateways, workflow engines, observability backends, vaults, DLP services, policy engines, sandboxes, CI systems, and ticketing platforms. Harness-Engineering-Design-Patterns keeps the first learning surface small enough to inspect while preserving the control-plane shape that those production systems need.
+1. **Describe your project:** State what must be true when the work is done, what the AI will build or edit, and any reference links or files.
+2. **Build and approve rules:** Write rules directly without an API key, or connect an optional AI key to run a guided interview that challenges each rule and proposes checks.
+3. **Download and install the harness ZIP:**
+   - `AGENTS.md` — plain-language rules for any AI agent (Claude Code, Codex, Cursor, etc.)
+   - `rules.json` — structured rules and automated check definitions
+   - `settings.json` — Claude Code hook and tool-permission configuration
+   - `check_rules.py` — dependency-free Python checker (`PreToolUse`, `Stop`, `--all`, `--self-test`)
+   - `install.py` — safe installer that merges hooks and permissions into an existing project
+   - `LICENSE` — Apache-2.0 license notice
 
-## Purpose
-
-Harness-Engineering-Design-Patterns teaches secure harness engineering by making every control concrete. The core package models task-scoped identity, audience-bound credentials, intent contracts, context quarantine, memory ledgers, evidence envelopes, runtime checkpoints, fleet back-pressure, and data-governance routing. These are not final enterprise implementations. They are compact reference forms designed to be read in class, extended in assignments, and mapped to production platforms. The value of the repository is that students can inspect a whole harness pattern in one sitting, then ask how the same pattern would be expressed in a model gateway, policy engine, workflow engine, or platform service.
-
-The labs also teach hill climbing as an engineering discipline. Long-horizon agents rarely move in a straight line from prompt to answer. They search locally over plans, tool calls, code changes, context, memory, evidence, evaluator feedback, and recovery states. That search creates value when the harness makes it bounded, observable, reversible, and evidence-driven. The same search creates risk when authority expands silently, when low-trust context becomes durable memory, when traces are too thin to explain a decision, or when a subagent acts under another agent's broad credentials. Harness-Engineering-Design-Patterns makes that tension visible in code.
-
-## Quick Start
-
-Use Python 3.11 or later.
-
-```bash
-git clone https://github.com/PacktPublishing/Harness-Engineering-Design-Patterns.git
-cd Harness-Engineering-Design-Patterns
-python -m pip install -e .
-python -m harnesslab.cli list
-python -m harnesslab.cli run ch07 --json
-python -m harnesslab.cli run all
-```
-
-The installed console command is also available:
+## Run locally
 
 ```bash
-harnesslab list
-harnesslab run all
+git clone https://github.com/tangiblethinking/harness-labs.git
+cd harness-labs
+python3 app.py
+# Open http://127.0.0.1:8000/
 ```
 
-Every chapter runner returns a `LabResult` with `chapter`, `title`, `passed`, `score`, `summary`, `decisions`, and `artifacts`. The decisions are the teaching surface. They show where the harness allowed low-risk work, denied an unsafe route, escalated an action for human approval, warned about drift, quarantined hostile context, or preserved evidence for replay. The artifacts show the state that would matter in production: a delegation chain, checkpoint, memory ledger entry, trace envelope, queue state, lineage record, or compliance hash.
-
-Each chapter also stores an actual captured run under `chapters/chXX/LabResult/`. Those folders contain the parsed `result.json`, raw `stdout.txt`, raw `stderr.txt`, and a short README so instructors can compare expected evidence with a fresh local run. Each captured `LabResult/` folder is committed with the chapter so instructors can compare expected evidence with a fresh local run.
-
-## Chapter Map
-
-Titles match the published Kindle edition.
-
-Chapter 1, **Harness as the Control Plane for Long-Horizon Multi-Agent Systems**, introduces the secure harness as the reference architecture for controlled agentic search. The lab starts with an unsafe shared-tool swarm and maps it to a control and evidence matrix.
-
-Chapter 2, **Autonomy: Graduated Control and Human Oversight**, treats autonomy as a ladder instead of a switch. The lab demonstrates capability budgets, approval queues, non-waivable controls, authority expiry, renewal, and rollback hooks.
-
-Chapter 3, **Identity: Per-Agent Identity and Delegation Chains**, replaces shared tokens with accountable agent, task, workload, tool, and resource identities. The lab exercises audience-bound credentials, revocation, pause/resume rotation, and least-privilege scope checks.
-
-Chapter 4, **Intent: Contracts, Drift Detection, and Authorization by Purpose**, treats declared purpose as an authorization boundary. The lab checks tool scope, data scope, risk, evidence, stale goals, safe rewriting, and purpose-bound reauthorization.
-
-Chapter 5, **Context: Trust Tiers, Provenance, and Context-Poisoning Containment**, treats context as both information and authority. The lab releases only trusted and fresh context, quarantines external instructions, blocks lethal-trifecta egress, and preserves quarantine evidence.
-
-Chapter 6, **Memory: State Firewall, Ledger, and Forgetting**, treats memory as future behavior. The lab gates memory writes, records state in a ledger, promotes safe handoffs, isolates tenants, expires records, and tombstones poisoned memory.
-
-Chapter 7, **Observability, Evals, and Hill-Climbing Evidence**, turns traces into the evidentiary layer for improvement. The lab emits redacted spans, hashes artifacts, builds replay bundles, detects benchmark regression, and governs recursive improvement.
-
-Chapter 8, **Runtime Steering: Intervention, Policy Injection, and Safe Rollback**, shows how to steer a run after execution begins. The lab observes, warns, pauses, blocks, kills, quarantines, recovers, replays, compensates, and expires bounded policy overlays.
-
-Chapter 9, **Scalability: Fleet Coordination Without Cascading Failure**, moves from a single run to a fleet. The lab covers tenant bulkheads, global queues, quota escalation, rate-limit back-pressure, idempotent retries, compromised-worker quarantine, and capacity epochs.
-
-Chapter 10, **Data Governance: Classification-Aware Tools, Egress, and Compliance**, makes data governance a runtime property of the harness. The lab routes labeled data through approved profiles, blocks unsafe egress and residency drift, escalates secret leakage, persists labels across resume, and proves erasure across memory plus trace evidence.
-
-## Teaching Method
-
-The preferred teaching sequence is run, inspect, extend, and review. First, run a chapter and read the JSON output without looking at the implementation. Ask students to identify which decision represents the unsafe path and which artifact would matter to an auditor or incident responder. Second, inspect `scenario.py` and locate the harness control that changed the outcome. Third, extend the scenario with one realistic failure: stale approval after a pause, subagent use of a parent credential, external context that carries instructions, memory promotion from an untrusted source, a trace that omits an artifact hash, a retry that repeats a non-idempotent action, or a data label that disappears before egress. Fourth, review whether the new control preserves useful agency while making the run bounded, justified, traced, interruptible, and recoverable.
-
-This sequence keeps the material from becoming a vocabulary tour. Students should not leave with a list of terms; they should leave with the habit of asking what authority is being granted, what purpose justifies it, what context informed it, what state will outlive it, what evidence explains it, and what recovery path remains. That habit is the core of secure harness engineering.
-
-## Practitioner Use
-
-For practitioner workshops, treat Harness-Engineering-Design-Patterns as a tabletop-to-code bridge. A security architect can run the Chapter 5 context lab and compare it with an internal retrieval pipeline. A platform team can run the Chapter 8 runtime-steering lab and ask whether its own agent platform can pause a compromised run without destroying forensic evidence. A governance team can run Chapter 10 and ask where labels are lost between intake, tools, memory, traces, and output. A DevSecOps team can wire the CLI into CI and use the tests as examples for policy-as-test gates.
-
-The repository is also useful for design reviews. Pick one chapter, run the lab, and map every decision to an internal system. If the internal platform lacks a corresponding component, decide whether the gap belongs in the model gateway, tool gateway, workflow engine, identity plane, memory service, trace backend, CI pipeline, or governance layer. Then ask what evidence would convince a reviewer that the control worked. The goal is not to copy the toy implementation. The goal is to identify the production boundary that needs an explicit contract.
-
-## Long-Running Agents
-
-Long-running agents are the reason this repository emphasizes state. A short chatbot can fail in a single response. A long-horizon agent can fail because it resumes with stale context, renews credentials incorrectly, promotes unsafe memory, loses a trace boundary, retries a non-idempotent action, or carries a data label into the wrong region. Each chapter therefore includes a long-running-agent angle, and each lab includes at least one artifact that could survive beyond a single model call: a checkpoint, ledger entry, delegation chain, trace envelope, queue state, policy overlay, or lineage record.
-
-When extending the labs, pay attention to what happens at pause and resume. Credentials may need rotation. Intent may need renewal. Context may need freshness checks. Memory may need promotion gates. Traces may need continuity. Runtime policy overlays may need expiry. Fleet queues may need idempotency. Data labels may need to persist across summaries, memory, traces, and outputs. These are the places where long-running systems quietly become unsafe even when every individual tool call looks reasonable.
-
-## Quality Gates
-
-The repository includes tests and a QA script because the labs are part of a book project, not disposable demos. `python -m unittest discover -s tests` verifies the core controls and registered lab execution. `python -m unittest discover -s tests` verifies the core controls and registered lab execution. GitHub Actions runs unit tests and executes every chapter lab across supported Python versions.
-
-The quality bar is intentionally practical. A chapter is not complete because it prints JSON. It must show a success path and a bounded unsafe path. It must return deterministic artifacts. It must be readable without external services. It must teach the chapter's pattern rather than merely naming it. It must avoid repeated filler text, because repeated filler hides weak thinking and makes the course material harder to trust.
-
-## Repository Structure
-
-The repository has three layers. The first layer is `harnesslab/`, which contains the reusable control-plane primitives. `core.py` defines the security and governance vocabulary used across the labs: identities, task credentials, tool calls, policy decisions, intent contracts, context items, memory records, trace spans, evidence envelopes, checkpoints, runtime control, fleet coordination, and data-governance routing. `labs.py` is the registry that binds the public chapter keys to their scenario modules. `cli.py` is the thin command-line surface used by students and CI. This separation matters because students can see which ideas are shared harness infrastructure and which ideas belong to a specific chapter.
-
-The second layer is `chapters/`. Each chapter folder contains its own `scenario.py`, `run.py`, README, and `LabResult/` folder. The scenario implements the chapter's executable teaching case. The runner keeps the direct module command simple. The README explains the security pattern, the failure mode, the long-running-agent concern, and the interpretation of the returned evidence. The `LabResult/` folder preserves a real run as JSON plus raw command output. Chapter folders should remain independent teaching modules; a student should be able to study Chapter 4 intent contracts without needing to understand every detail of Chapter 9 fleet coordination.
-
-The third layer is the quality and release layer. `tests/` verifies the core contract and confirms that every registered lab runs. `.github/workflows/ci.yml` runs unit tests and executes every chapter lab across supported Python versions. `CONTRACTS.md` records the interface rules that chapter implementations must preserve. `SECURITY.md` clarifies that the project contains simulated unsafe paths for teaching, while still treating framework bugs, misleading controls, or accidental leakage as real security issues.
-
-## Web Interface and Vercel Deployment
-
-This fork adds a small web layer so the labs can be run from a browser. The original lab code, CLI, and tests are unchanged.
-
-- `app.py` serves `GET /api/labs`, which lists the ten labs with their titles and descriptions.
-- `app.py` serves `GET /api/run?lab=ch07` (or `lab=all`), which runs the lab and returns its `LabResult` as JSON.
-- `public/index.html` is a static page that lists the labs, runs them, and shows each decision as a card (approved, blocked, quarantined, escalated, rewritten, or warning) with the reason, the controls involved, the artifacts, and the raw JSON.
-- `app.py` is a single WSGI application with no extra dependencies, configured as the Vercel entrypoint with `[tool.vercel] entrypoint = "app:app"` in `pyproject.toml`. It serves the page and both API routes at the root and under `/harness`, including `/harness/api/*`. The page resolves API paths relative to its own location, so the site also works under a sub-path.
-- `vercel.json` includes the lab code and the `public/` files in the function bundle.
-
-Each lab's `run()` takes no arguments, so every lab runs its fixed scenario. The only input is the lab selector.
-
-To deploy, import this repository into Vercel (framework preset: Python) and deploy. No build command, environment variables, or dependencies are required. Pushes to `main` redeploy automatically when the project is connected to GitHub.
-
-To run the tests locally:
+To build the static output into `public/`:
 
 ```bash
-python -m unittest discover -s tests
+python3 -m harnesslab.site
 ```
 
-To preview the full site locally, run `python app.py` and open http://127.0.0.1:8000, or use `vercel dev`.
+## Run the tests
 
-### Attribution
+```bash
+python3 -m unittest discover -s tests -v
+node --test tests/app.test.mjs
+```
 
-The lab code comes from [PacktPublishing/Harness-Engineering-Design-Patterns](https://github.com/PacktPublishing/Harness-Engineering-Design-Patterns), the companion repository for *Harness Engineering: Design Patterns for Securing Long-Horizon Multi-Agent AI Systems* by Ken Huang, Chris Hughes, and Rob van der Veer. It is licensed under the Apache License 2.0 (see `LICENSE`). This fork adds the web interface and Vercel configuration described above.
+## Companion Labs (ch01–ch10)
+
+The original 10 dependency-free Python labs from *Harness Engineering: Design Patterns for Securing Long-Horizon Multi-Agent AI Systems* are included under `chapters/` and served at `/labs`:
+
+```bash
+python3 -m harnesslab.cli list
+python3 -m harnesslab.cli run all
+```
+
+## License & Credits
+
+Licensed under the [Apache License 2.0](LICENSE).
+
+- Original book & companion labs: **Ken Huang, Chris Hughes, and Rob van der Veer** (*Harness Engineering: Design Patterns for Securing Long-Horizon Multi-Agent AI Systems*, Packt Publishing — `PacktPublishing/Harness-Engineering-Design-Patterns`).
+- Wizard foundation: adapted from `PlexusworldwideUX/HarnessEngineering`.
