@@ -105,12 +105,13 @@ Each lab's `run()` takes no arguments, so every lab runs its fixed scenario. The
 
 To deploy, import this repository into Vercel (framework preset: Other) and deploy. No build command, environment variables, or dependencies are required. Pushes to `main` redeploy automatically when the project is connected to GitHub.
 
-To test the API locally without Vercel:
+To run the tests locally:
 
 ```bash
 python -m unittest discover -s tests
-python -m http.server 8000   # serves public/ only through Vercel rewrites; use `vercel dev` for the full site
 ```
+
+To preview the full site locally, use `vercel dev`.
 
 ### Attribution
 
