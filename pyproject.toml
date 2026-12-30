@@ -29,3 +29,6 @@ harnesslab = "harnesslab.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["harnesslab*", "chapters*"]
+
+[tool.vercel]
+entrypoint = "app:app"

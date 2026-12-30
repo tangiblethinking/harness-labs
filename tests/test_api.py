@@ -5,22 +5,13 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from pathlib import Path
+from wsgiref.simple_server import WSGIRequestHandler, make_server
 
-from api import labs as labs_api
-from api import run as run_api
+from app import app
+
 from api._common import labs_payload, run_payload
 from harnesslab.labs import CHAPTERS
-
-
-class _Router(run_api.handler):
-    """Serve /api/labs and /api/run from one local server for the test."""
-
-    def do_GET(self) -> None:  # noqa: N802
-        if self.path.split("?")[0].endswith("/api/labs"):
-            labs_api.handler.do_GET(self)
-        else:
-            run_api.handler.do_GET(self)
 
 
 class ApiPayloadTest(unittest.TestCase):
@@ -56,7 +47,11 @@ class ApiPayloadTest(unittest.TestCase):
 class ApiHttpTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _Router)
+        class QuietHandler(WSGIRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+        cls.server = make_server("127.0.0.1", 0, app, handler_class=QuietHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
@@ -65,6 +60,7 @@ class ApiHttpTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.server.shutdown()
         cls.server.server_close()
+        cls.thread.join(timeout=5)
 
     def get(self, path: str) -> tuple[int, dict]:
         try:
@@ -92,6 +88,35 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual(self.get("/api/run")[0], 400)
         self.assertEqual(self.get("/api/run?lab=nope")[0], 404)
 
+
+    def test_http_pages_and_prefixed_routes(self) -> None:
+        expected = (Path(__file__).resolve().parents[1] / "public" / "index.html").read_bytes()
+        for path in ("/", "/index.html", "/harness", "/harness/", "/harness/index.html"):
+            with self.subTest(path=path):
+                with urllib.request.urlopen(self.base + path, timeout=30) as res:
+                    self.assertEqual(res.status, 200)
+                    self.assertEqual(res.headers.get_content_type(), "text/html")
+                    self.assertEqual(res.read(), expected)
+        status, payload = self.get("/harness/api/labs")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["labs"]), 10)
+        status, payload = self.get("/harness/api/run?lab=ch07")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["result"]["chapter"], "ch07")
+
+    def test_http_head_and_rejected_requests(self) -> None:
+        req = urllib.request.Request(self.base + "/", method="HEAD")
+        with urllib.request.urlopen(req, timeout=30) as res:
+            self.assertEqual(res.status, 200)
+            self.assertEqual(res.read(), b"")
+        for path in ("/LICENSE", "/app.py", "/api/unknown", "/harness/api/unknown", "/%2e%2e/LICENSE", "/public/../LICENSE"):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(path)[0], 404)
+        req = urllib.request.Request(self.base + "/api/run?lab=ch01", method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req, timeout=30)
+        self.assertEqual(caught.exception.code, 405)
+        caught.exception.close()
 
 if __name__ == "__main__":
     unittest.main()

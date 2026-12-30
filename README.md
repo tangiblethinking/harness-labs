@@ -96,14 +96,15 @@ The third layer is the quality and release layer. `tests/` verifies the core con
 
 This fork adds a small web layer so the labs can be run from a browser. The original lab code, CLI, and tests are unchanged.
 
-- `api/labs.py` serves `GET /api/labs`, which lists the ten labs with their titles and descriptions.
-- `api/run.py` serves `GET /api/run?lab=ch07` (or `lab=all`), which runs the lab and returns its `LabResult` as JSON.
+- `app.py` serves `GET /api/labs`, which lists the ten labs with their titles and descriptions.
+- `app.py` serves `GET /api/run?lab=ch07` (or `lab=all`), which runs the lab and returns its `LabResult` as JSON.
 - `public/index.html` is a static page that lists the labs, runs them, and shows each decision as a card (approved, blocked, quarantined, escalated, rewritten, or warning) with the reason, the controls involved, the artifacts, and the raw JSON.
-- `vercel.json` serves `public/index.html` at `/` and at `/harness`, and maps `/harness/api/*` to `/api/*`, so the site also works when it is mounted under a `/harness` sub-path. The page resolves API paths relative to its own location.
+- `app.py` is a single WSGI application with no extra dependencies, configured as the Vercel entrypoint with `[tool.vercel] entrypoint = "app:app"` in `pyproject.toml`. It serves the page and both API routes at the root and under `/harness`, including `/harness/api/*`. The page resolves API paths relative to its own location, so the site also works under a sub-path.
+- `vercel.json` includes the lab code and the `public/` files in the function bundle.
 
 Each lab's `run()` takes no arguments, so every lab runs its fixed scenario. The only input is the lab selector.
 
-To deploy, import this repository into Vercel (framework preset: Other) and deploy. No build command, environment variables, or dependencies are required. Pushes to `main` redeploy automatically when the project is connected to GitHub.
+To deploy, import this repository into Vercel (framework preset: Python) and deploy. No build command, environment variables, or dependencies are required. Pushes to `main` redeploy automatically when the project is connected to GitHub.
 
 To run the tests locally:
 
@@ -111,7 +112,7 @@ To run the tests locally:
 python -m unittest discover -s tests
 ```
 
-To preview the full site locally, use `vercel dev`.
+To preview the full site locally, run `python app.py` and open http://127.0.0.1:8000, or use `vercel dev`.
 
 ### Attribution
 
