@@ -70,5 +70,30 @@ class WsgiAppTest(unittest.TestCase):
         self.assertEqual(status, 404)
 
 
+
+    def test_ai_proxy_validation_and_never_echoes_key(self) -> None:
+        import io
+        captured: dict[str, object] = {}
+
+        def start_response(status: str, headers: list[tuple[str, str]]) -> None:
+            captured["status"] = int(status.split(" ", 1)[0])
+            captured["headers"] = {k.lower(): v for k, v in headers}
+
+        payload = json.dumps({"provider": "unknown", "apiKey": "SECRET-KEY-SHOULD-NOT-ECHO", "model": "x", "user": "hi"}).encode("utf-8")
+        env = {
+            "REQUEST_METHOD": "POST",
+            "PATH_INFO": "/api/ai",
+            "CONTENT_LENGTH": str(len(payload)),
+            "wsgi.input": io.BytesIO(payload),
+        }
+        body = b"".join(wsgi_app.app(env, start_response)).decode("utf-8")
+        self.assertEqual(captured["status"], 400)
+        self.assertNotIn("SECRET-KEY-SHOULD-NOT-ECHO", body)
+
+        # GET on /api/ai is 405
+        status, _, _ = _call("/api/ai", "GET")
+        self.assertEqual(status, 405)
+
+
 if __name__ == "__main__":
     unittest.main()

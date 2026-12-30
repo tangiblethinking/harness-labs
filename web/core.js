@@ -11,6 +11,7 @@ export const TOPICS = {
 export const newState = () => ({
   step: 0, outcome: "", work: "", links: "", name: "", material: [], answers: [], question: null, answer: "",
   topics: [], done: false, outcomeQuestion: "", outcomeReply: "", newRule: "", rules: [], nextId: 1,
+  meta: { version: "1.0.0", owner: "", approver: "" },
 });
 
 const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
@@ -157,6 +158,66 @@ export function enforcementProblem(e) {
   return "";
 }
 
+
+export function setManualEnforcement(state, id, enforcement) {
+  const rule = find(state, id);
+  if (!rule || rule.status !== "accepted") return "Rule must be accepted first.";
+  const problem = enforcementProblem(enforcement);
+  if (problem) return problem;
+  rule.enforcement = { ...enforcement, approved: true };
+  rule.enforcementState = "done";
+  return "";
+}
+
+export function exportRulesJson(state) {
+  return makeFiles(state)["rules.json"];
+}
+
+export function importRulesJson(state, text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(text ?? ""));
+  } catch {
+    return { ok: false, error: "File is not valid JSON." };
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rules)) {
+    return { ok: false, error: "JSON must contain a rules array." };
+  }
+  if (typeof parsed.outcome === "string" && parsed.outcome.trim()) {
+    state.outcome = oneLine(parsed.outcome);
+  }
+  state.meta = {
+    version: oneLine(parsed.version || state.meta?.version || "1.0.0") || "1.0.0",
+    owner: oneLine(parsed.owner ?? state.meta?.owner ?? ""),
+    approver: oneLine(parsed.approver ?? state.meta?.approver ?? ""),
+  };
+  let imported = 0;
+  for (const item of parsed.rules) {
+    const ruleText = oneLine(item?.rule ?? item?.text ?? "");
+    if (!ruleText) continue;
+    const existing = state.rules.find((r) => same(r.text, ruleText));
+    const target = existing || propose(state, ruleText, "Imported from rules.json");
+    if (!target) continue;
+    target.status = "accepted";
+    target.concern = oneLine(item.concern ?? "");
+    target.analysisState = "done";
+    if (item.check && typeof item.check === "object") {
+      const e = { kind: "check", reason: "Imported check", check: item.check, permission: null, approved: true };
+      target.enforcement = { ...e, approved: !enforcementProblem(e) };
+      target.enforcementState = "done";
+    } else if (item.permission && typeof item.permission === "object") {
+      const e = { kind: "permission", reason: "Imported permission", check: null, permission: item.permission, approved: true };
+      target.enforcement = { ...e, approved: !enforcementProblem(e) };
+      target.enforcementState = "done";
+    } else {
+      target.enforcement = { kind: "person", reason: "Judged by a person", check: null, permission: null, approved: false };
+      target.enforcementState = "done";
+    }
+    imported++;
+  }
+  return { ok: true, count: imported };
+}
+
 // ---------- the files ----------
 
 export const slug = (name) => (name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project") + "-harness";
@@ -187,7 +248,16 @@ export function makeFiles(state, programs = {}) {
     if (tools.length) (settings.permissions ??= {})[mode] = tools;
   }
   const dump = (v) => JSON.stringify(v, null, 2) + "\n";
-  return { "AGENTS.md": md.join("\n") + "\n", "rules.json": dump({ outcome: oneLine(state.outcome), rules }), "settings.json": dump(settings), ...programs };
+  const meta = state.meta ?? { version: "1.0.0", owner: "", approver: "" };
+  const rulesDoc = {
+    schema_version: 2,
+    version: oneLine(meta.version) || "1.0.0",
+    owner: oneLine(meta.owner),
+    approver: oneLine(meta.approver),
+    outcome: oneLine(state.outcome),
+    rules,
+  };
+  return { "AGENTS.md": md.join("\n") + "\n", "rules.json": dump(rulesDoc), "settings.json": dump(settings), ...programs };
 }
 
 export const installMessage = (name) =>

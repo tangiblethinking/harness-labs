@@ -3,7 +3,8 @@
 
 Keeps what is already there: hooks and permissions are added to existing
 settings, and the instructions go in a marked section of AGENTS.md. Running a
-newer download again replaces the older version of this harness only.
+newer download again replaces the older version of this harness only, while
+preserving any permissions the project owner configured themselves.
 """
 
 from __future__ import annotations
@@ -17,13 +18,12 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent
 
-# The only names tied to one agent app. The app looks in exactly these places,
-# so other spellings would leave the rules switched off.
 AGENT_FOLDER = ".claude"
 AGENT_FILE = "CLAUDE.md"
 PROJECT_VARIABLE = "$CLAUDE_PROJECT_DIR"
 
 START, END = "<!-- harness:start -->", "<!-- harness:end -->"
+TRACKED_PERMS_FILE = "installed-permissions.json"
 
 
 def load(path: Path) -> dict:
@@ -44,7 +44,6 @@ def main() -> int:
     if len(sys.argv) != 2 or not Path(sys.argv[1]).is_dir():
         print("Usage: python3 install.py /path/to/project")
         return 1
-    # A check that gets its own examples wrong is never installed.
     if subprocess.run([sys.executable, str(KIT / "check_rules.py"), "--self-test"], check=False).returncode:
         print("Nothing was installed.")
         return 1
@@ -58,35 +57,57 @@ def main() -> int:
     for event, groups in new["hooks"].items():
         hooks[event] = [g for g in hooks.get(event, []) if "check_rules.py" not in json.dumps(g)] + groups
 
-    earlier = [r["permission"] for r in load(checks / "rules.json").get("rules", []) if r.get("permission")]
+    # Only remove permissions that this installer itself added on an earlier run.
+    # Permissions the user already had in settings.json before installation are preserved.
+    tracked_path = checks / TRACKED_PERMS_FILE
+    if tracked_path.exists():
+        prev_added = load(tracked_path)
+    else:
+        prev_added = {"deny": [], "ask": []}
+
     permissions = settings.setdefault("permissions", {})
+    next_added: dict[str, list[str]] = {"deny": [], "ask": []}
     for mode in ("deny", "ask"):
-        old = {t for p in earlier if p["mode"] == mode for t in p["tools"]}
-        kept = [t for t in permissions.get(mode, []) if t not in old]
-        permissions[mode] = kept + [t for t in new.get("permissions", {}).get(mode, []) if t not in kept]
-        if not permissions[mode]:
+        old_managed = set(prev_added.get(mode, []))
+        user_kept = [t for t in permissions.get(mode, []) if t not in old_managed]
+        user_set = set(user_kept)
+        to_add = [t for t in new.get("permissions", {}).get(mode, []) if t not in user_set]
+        next_added[mode] = to_add
+        merged = user_kept + to_add
+        if merged:
+            permissions[mode] = merged
+        elif mode in permissions:
             del permissions[mode]
     if not permissions:
-        del settings["permissions"]
+        settings.pop("permissions", None)
 
     checks.mkdir(parents=True, exist_ok=True)
     for name in ("check_rules.py", "rules.json"):
         shutil.copyfile(KIT / name, checks / name)
+    if (KIT / "LICENSE").exists():
+        shutil.copyfile(KIT / "LICENSE", checks / "LICENSE")
+    tracked_path.write_text(json.dumps(next_added, indent=2) + "\n", encoding="utf-8")
     settings_file.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
     put_section(project / "AGENTS.md", (KIT / "AGENTS.md").read_text(encoding="utf-8"))
-    put_section(project / AGENT_FILE, "@AGENTS.md")  # points the app at the file above
+    put_section(project / AGENT_FILE, "@AGENTS.md")
 
-    # Problems that are already there are reported, not blamed on the agent.
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(checks))
-    import check_rules
-    found = check_rules.scan(project, check_rules.load_rules())
-    (checks / "before.json").write_text(json.dumps(found, indent=2) + "\n", encoding="utf-8")
+    result = subprocess.run([sys.executable, str(checks / "check_rules.py"), "--all"], capture_output=True, text=True)
+    before: dict[str, list[str]] = {}
+    for line in result.stdout.splitlines():
+        if " " in line:
+            name = line.split(" ", 1)[0]
+            before.setdefault(name, []).append(line)
+    (checks / "before.json").write_text(json.dumps(before, indent=2) + "\n", encoding="utf-8")
 
-    print(f"Installed in {project}. Start a new agent chat in this project to turn it on.")
-    print("Files already in the project that break a checked rule:")
-    print("\n".join(p for problems in found.values() for p in dict.fromkeys(problems)) or "None.")
+    print(f"Installed into {project}")
+    if before:
+        print("Existing files that already break a rule (left alone until edited):")
+        for lines in before.values():
+            for line in lines:
+                print(f"  - {line}")
+    else:
+        print("No existing file breaks a checked rule.")
     return 0
 
 

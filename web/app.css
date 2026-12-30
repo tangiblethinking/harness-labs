@@ -98,3 +98,17 @@ footer { margin-top: 3rem; }
 .key-details > summary { cursor: pointer; font-weight: 600; }
 .key-details .key { border: 0; padding: .75rem 0 0; margin: 0; }
 footer .credit { margin-top: .5rem; font-size: .86rem; opacity: .85; }
+
+/* Batch 2: multi-provider switcher, manual check builder, metadata grid */
+.providers { margin-bottom: .75rem; }
+.manual-builder {
+  padding: .75rem;
+  border: 1px solid var(--line, #8884);
+  border-radius: 6px;
+  margin-top: .5rem;
+}
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: .75rem;
+}

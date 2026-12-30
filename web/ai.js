@@ -8,6 +8,44 @@
 // All work on Gemini's free tier. If one is busy or used up, the next is tried.
 // The last is the lightest: it answers when the stronger ones are overloaded.
 export const MODELS = ["gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"];
+export const PROVIDERS = {
+  gemini: {
+    id: "gemini",
+    name: "Google Gemini",
+    models: MODELS,
+    keyUrl: "https://aistudio.google.com/apikey",
+    keyHint: "Free from Google AI Studio. Saved in this browser and sent directly to Google.",
+    privacyNote: "Google uses what you send on its free tier to improve its products. Do not add private material.",
+    usesProxy: false,
+  },
+  openai: {
+    id: "openai",
+    name: "OpenAI",
+    models: ["gpt-4.1-mini", "gpt-4o-mini"],
+    keyUrl: "https://platform.openai.com/api-keys",
+    keyHint: "Saved in this browser only and forwarded statelessly through /api/ai (never logged or stored).",
+    privacyNote: "OpenAI API requests follow OpenAI's API data-usage policy.",
+    usesProxy: true,
+  },
+  anthropic: {
+    id: "anthropic",
+    name: "Anthropic (Claude)",
+    models: ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"],
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    keyHint: "Saved in this browser only and forwarded statelessly through /api/ai (never logged or stored).",
+    privacyNote: "Anthropic API requests follow Anthropic's commercial API data policy.",
+    usesProxy: true,
+  },
+  xai: {
+    id: "xai",
+    name: "xAI (Grok)",
+    models: ["grok-3-mini", "grok-3"],
+    keyUrl: "https://console.x.ai/",
+    keyHint: "Saved in this browser only and forwarded statelessly through /api/ai (never logged or stored).",
+    privacyNote: "xAI API requests follow xAI's API data policy.",
+    usesProxy: true,
+  },
+};
 const API = "https://generativelanguage.googleapis.com/v1beta";
 const TOPIC_IDS = ["intent", "evidence", "context", "autonomy", "identity", "data", "memory", "steering", "scale", "control"];
 
@@ -157,7 +195,46 @@ async function call(path, key, body) {
   return data;
 }
 
-export const testKey = (key) => call(`/models/${MODELS[0]}`, key);
+async function callProxy(proxyBase, payload) {
+  let response;
+  try {
+    response = await fetch((proxyBase || "") + "/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new AiError("Could not reach the stateless AI proxy. Check your connection and try again.");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) {
+    const msg = data.error || `Provider returned HTTP ${response.status}.`;
+    const badKey = response.status === 401 || response.status === 403 || /api key|authentication|unauthorized|invalid.*key/i.test(msg);
+    const busy = response.status === 429 || response.status >= 500;
+    throw new AiError(badKey ? `That API key was rejected: ${msg}` : msg, { badKey, busy, google: msg });
+  }
+  return data;
+}
+
+function extractJson(text) {
+  const cleaned = String(text ?? "").trim().replace(/^\`\`\`(?:json)?\s*/i, "").replace(/\s*\`\`\`$/, "").trim();
+  return JSON.parse(cleaned);
+}
+
+export const testKey = (key, provider = "gemini", proxyBase = "") => {
+  if (!provider || provider === "gemini") return call(`/models/${MODELS[0]}`, key);
+  const spec = PROVIDERS[provider];
+  if (!spec) throw new AiError(`Unknown AI provider: ${provider}`);
+  return callProxy(proxyBase, {
+    provider,
+    model: spec.models[0],
+    apiKey: key,
+    system: "Reply with the single JSON object {\"ok\": true}.",
+    user: "ping",
+    maxTokens: 64,
+    jsonMode: provider !== "anthropic",
+  });
+};
 
 export function buildRequest(model, job, facts, material, instruction, readLinks) {
   const input = [];
@@ -187,7 +264,47 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // a bad key stops it early. "report" hears each step as it happens, including
 // any reply that was thrown away.
 const ROUNDS = 5;
-export async function ask(job, facts, material, key, instruction, wait = 20000, report = () => {}) {
+async function askViaProxy(provider, job, facts, material, key, instruction, report, proxyBase) {
+  const spec = PROVIDERS[provider];
+  if (!spec) throw new AiError(`Unknown AI provider: ${provider}`);
+  const baseSystem = { next: NEXT, analyze: `${instruction}\n${ANALYSIS_FORMAT}`, enforce: ENFORCE }[job];
+  const system = `${baseSystem}\n\nReturn ONLY valid JSON matching this JSON Schema (no markdown fences, no commentary):\n${JSON.stringify(SCHEMAS[job])}`;
+  const parts = [];
+  if (job !== "enforce") {
+    for (const m of material) {
+      if (m.kind === "text") parts.push(`<material name=${JSON.stringify(m.name)}>\n${m.text}\n</material>`);
+      else parts.push(`[Attached non-text file: ${m.name}]`);
+    }
+  }
+  parts.push(`<project>\n${JSON.stringify(facts, null, 1)}\n</project>`);
+  const user = parts.join("\n\n");
+  let lastError = null;
+  for (const model of spec.models) {
+    report({ type: "trying", model, round: 1 });
+    try {
+      const data = await callProxy(proxyBase, {
+        provider, model, apiKey: key, system, user, maxTokens: 4096, jsonMode: provider !== "anthropic",
+      });
+      let result;
+      try { result = extractJson(data.text); } catch { /* handled below */ }
+      if (!result || !fits(SCHEMAS[job], result)) {
+        throw new AiError(`${spec.name}'s answer was not usable. Try again.`, { discarded: data.text || "(empty reply)" });
+      }
+      report({ type: "answered", model });
+      return job === "analyze" ? confirmEvidence(result, [], facts, material) : result;
+    } catch (error) {
+      report({ type: "failed", model, message: error instanceof AiError ? error.message : "Something went wrong.", discarded: error.discarded, busy: error.busy, google: error.google });
+      if (!(error instanceof AiError) || error.badKey) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError ?? new AiError(`${spec.name} could not answer. Try again.`);
+}
+
+export async function ask(job, facts, material, key, instruction, wait = 20000, report = () => {}, provider = "gemini", proxyBase = "") {
+  if (provider && provider !== "gemini") {
+    return askViaProxy(provider, job, facts, material, key, instruction, report, proxyBase);
+  }
   const links = job !== "enforce" && facts.links?.length > 0;
   const failures = new Map();
   for (let round = 1; round <= ROUNDS; round++) {

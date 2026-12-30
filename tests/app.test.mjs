@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import * as core from "../web/core.js";
-import { AiError, MODELS, SCHEMAS, ask, buildRequest, fits } from "../web/ai.js";
+import { AiError, MODELS, PROVIDERS, SCHEMAS, ask, buildRequest, fits, testKey } from "../web/ai.js";
 
 const root = join(import.meta.dirname, "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -67,7 +67,7 @@ test("files contain accepted rules only", () => {
 
 test("the app has only the approved boxes", () => {
   const source = read("web/app.js"), page = read("web/index.html");
-  const approved = ["key", "keyFile", "outcome", "work", "links", "files", "answer", "outcomeReply", "answer-${rule.id}-${i}", "newRule", "edit-", "bad-", "good-", "name"];
+  const approved = ["key", "keyFile", "outcome", "work", "links", "files", "answer", "outcomeReply", "answer-${rule.id}-${i}", "newRule", "importRules", "edit-", "bad-", "good-", "mfiles-", "mvals-", "mnum-", "mgood-", "mbad-", "mtools-", "name", "metaVersion", "metaOwner", "metaApprover"];
   const made = [...source.matchAll(/\bbox\(["`]([^"`]+)["`]/g), ...source.matchAll(/h\("input", \{ id: "([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(made)].sort(), [...approved].sort());
   const other = source.replace(/function box[\s\S]*?\n\}/, "").match(/h\("(?:textarea|select)"|createElement\("(?:input|textarea|select)|contenteditable|innerHTML/gi);
@@ -83,7 +83,7 @@ test("no AI key is in any project file", () => {
 });
 
 test("the app contacts only approved services", () => {
-  const approved = ["generativelanguage.googleapis.com", "aistudio.google.com"];
+  const approved = ["generativelanguage.googleapis.com", "aistudio.google.com", "platform.openai.com", "console.anthropic.com", "console.x.ai"];
   for (const f of readdirSync(join(root, "web"))) {
     const hosts = [...read(`web/${f}`).matchAll(/\b(?:https?|wss?):\/\/([\w.-]+)/g)].map((m) => m[1]);
     for (const host of hosts) assert.ok(approved.includes(host), `${f} contacts ${host}`);
@@ -330,4 +330,66 @@ test("onboarding copy, author credits, and LICENSE in ZIP", async () => {
   const blob = core.zip(core.slug(s.name), files);
   const zipText = await blob.text();
   assert.ok(zipText.includes("my-app-harness/LICENSE"), "LICENSE included in download ZIP");
+});
+
+test("multi-provider AI proxy works for OpenAI, Anthropic, and xAI", async (t) => {
+  assert.deepEqual(Object.keys(PROVIDERS).sort(), ["anthropic", "gemini", "openai", "xai"]);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url, body });
+    const fake = {
+      outcome: "Done",
+      question: { topic: "intent", text: "Which files?", why: "Sets globs", examples: ["src/**"] },
+      rules: [{ text: "No console.log in production files", from: "answer" }],
+      topics: [{ topic: "intent", status: "covered" }],
+      done: false,
+    };
+    return new Response(JSON.stringify({ ok: true, provider: body.provider, model: body.model, text: JSON.stringify(fake) }), { status: 200 });
+  });
+  for (const p of ["openai", "anthropic", "xai"]) {
+    await testKey("test-key-" + p, p);
+    const out = await ask("next", { outcome: "Ship clean app", what_the_ai_makes: "TSX", links: [], answers: [], rules: [] }, [], "test-key-" + p, "inst", 1, () => {}, p);
+    assert.equal(out.rules[0].text, "No console.log in production files");
+  }
+  assert.ok(calls.every((c) => c.url === "/api/ai"), "non-Gemini providers go through stateless /api/ai proxy");
+});
+
+test("keyless manual check creation and rules.json save/import with metadata", () => {
+  const s = core.newState();
+  s.outcome = "All pages have alt text";
+  s.meta = { version: "2.1.0", owner: "Design Ops", approver: "Christopher Kenreigh" };
+  const r = core.propose(s, "No raw guarantees", "You wrote it");
+  core.acceptRule(s, r.id);
+
+  // Bad manual check is rejected
+  const badErr = core.setManualEnforcement(s, r.id, {
+    kind: "check", reason: "manual", permission: null,
+    check: { type: "must_not_contain", files: ["*.html"], values: ["guarantee"], number: null, look_in: "visible_text", pass_example: "<p>We guarantee it</p>", fail_example: "<p>No</p>" },
+  });
+  assert.ok(badErr.length > 0);
+
+  // Valid manual check is approved without any AI key
+  const okErr = core.setManualEnforcement(s, r.id, {
+    kind: "check", reason: "manual", permission: null,
+    check: { type: "must_not_contain", files: ["*.html"], values: ["guarantee"], number: null, look_in: "visible_text", pass_example: "<p>We aim to help</p>", fail_example: "<p>We guarantee it</p>" },
+  });
+  assert.equal(okErr, "");
+  assert.equal(r.enforcement.approved, true);
+
+  const exported = core.exportRulesJson(s);
+  const parsed = JSON.parse(exported);
+  assert.equal(parsed.version, "2.1.0");
+  assert.equal(parsed.owner, "Design Ops");
+  assert.equal(parsed.approver, "Christopher Kenreigh");
+  assert.equal(parsed.rules[0].enforced_by, "check");
+
+  const s2 = core.newState();
+  const res = core.importRulesJson(s2, exported);
+  assert.equal(res.ok, true);
+  assert.equal(res.count, 1);
+  assert.equal(s2.meta.version, "2.1.0");
+  assert.equal(s2.meta.owner, "Design Ops");
+  assert.equal(s2.meta.approver, "Christopher Kenreigh");
+  assert.equal(s2.rules[0].enforcement.approved, true);
 });
