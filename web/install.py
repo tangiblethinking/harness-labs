@@ -91,6 +91,18 @@ def main() -> int:
 
     put_section(project / "AGENTS.md", (KIT / "AGENTS.md").read_text(encoding="utf-8"))
     put_section(project / AGENT_FILE, "@AGENTS.md")
+    if (KIT / "CODEX.md").exists():
+        put_section(project / "CODEX.md", (KIT / "CODEX.md").read_text(encoding="utf-8"))
+    cursor_src = KIT / ".cursor" / "rules" / "harness.mdc"
+    if cursor_src.exists():
+        cursor_dst = project / ".cursor" / "rules" / "harness.mdc"
+        cursor_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(cursor_src, cursor_dst)
+    ci_src = KIT / ".github" / "workflows" / "harness-check.yml"
+    if ci_src.exists():
+        ci_dst = project / ".github" / "workflows" / "harness-check.yml"
+        ci_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ci_src, ci_dst)
 
     result = subprocess.run([sys.executable, str(checks / "check_rules.py"), "--all"], capture_output=True, text=True)
     before: dict[str, list[str]] = {}

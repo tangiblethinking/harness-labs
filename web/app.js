@@ -1,5 +1,5 @@
 // The wizard's screens. Every decision goes through a button the person presses.
-import { TOPICS, acceptRule, attachAnalysis, attachEnforcement, bibliography, decideEnforcement, deleteRule, editRule, enforcementProblem, exportRulesJson, importRulesJson, installMessage, makeFiles, newState, propose, restoreRule, setManualEnforcement, slug, summarizeProjectFiles, testRulesAgainstFiles, zip } from "./core.js";
+import { STARTER_PACKS, TOPICS, acceptRule, applyStarterPack, attachAnalysis, attachEnforcement, bibliography, decideEnforcement, deleteRule, editRule, enforcementProblem, enforcementSummary, exportRulesJson, importRulesJson, installMessage, makeFiles, newState, propose, restoreRule, setManualEnforcement, slug, summarizeProjectFiles, testRulesAgainstFiles, zip } from "./core.js";
 import { AiError, MODELS, PROVIDERS, ask, testKey } from "./ai.js";
 
 const STEPS = ["Your project", "Questions", "Rules", "Files"];
@@ -429,7 +429,15 @@ function rulesStep() {
   const deleted = state.rules.filter((r) => r.status === "deleted"), live = state.rules.filter((r) => r.status !== "deleted");
   const add = () => { if (propose(state, state.newRule, "You wrote it")) { state.newRule = ""; act(() => {}); } };
   return h("section", {}, heading("Rules"),
-    h("p", {}, "Nothing goes into the files until you accept it."),
+    h("p", {}, "Nothing goes into the files until you accept it. Start blank or mix optional starter packs:"),
+    h("div", { class: "examples", role: "group", "aria-label": "Optional starter packs" },
+      h("span", { class: "label" }, "Add starter pack:"),
+      Object.values(STARTER_PACKS).map((pack) =>
+        button(`+ ${pack.name}`, () => {
+          const added = applyStarterPack(state, pack.id);
+          ui.importNote = added ? `Added ${added} rule(s) from the ${pack.name} starter pack.` : `${pack.name} starter pack rules are already added.`;
+          render();
+        }, { class: "example", title: pack.description }))),
     ui.workError && h("p", { class: "problem", role: "alert" }, ui.workError),
     state.outcomeQuestion && [
       box("outcomeReply", state.outcomeQuestion, state.outcomeReply, (v) => { state.outcomeReply = v; }, { rows: 2, hint: "The AI needs this to judge the rules." }),
@@ -566,7 +574,7 @@ function manualBuilder(rule) {
       const tools = m.tools.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
       candidate = { kind: "permission", reason: m.reason || "Manual permission", check: null, permission: { mode: m.mode, tools } };
     } else {
-      const files = m.files.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+      const files = m.files.split(/\n|,(?![^{]*\})/).map((s) => s.trim()).filter(Boolean);
       const values = /words|img_alt_required/.test(m.type) ? [] : m.values.split("\n").map((s) => s.trim()).filter(Boolean);
       const number = /words|count/.test(m.type) ? Number(m.number) : null;
       candidate = {
@@ -681,6 +689,17 @@ function filesStep() {
       })),
     state.commandChecks.length > 0 && h("ul", { class: "plain" }, state.commandChecks.map((c, i) =>
       h("li", {}, h("span", {}, `${c.label} (opt-in enabled)`), button("Remove", () => { state.commandChecks.splice(i, 1); render(); })))),
+    (() => {
+      const s = enforcementSummary(state);
+      return h("section", { class: "challenge", "aria-label": "Enforcement summary" },
+        h("h3", {}, "What is prevented, detected, or left to people"),
+        h("p", {}, h("strong", {}, "Prevented before it happens")),
+        h("ul", {}, s.prevented.map((x) => h("li", {}, x))),
+        h("p", {}, h("strong", {}, "Detected before finishing & in CI")),
+        h("ul", {}, s.detected.map((x) => h("li", {}, x))),
+        h("p", {}, h("strong", {}, "Left to people")),
+        h("ul", {}, s.people.map((x) => h("li", {}, x))));
+    })(),
     h("div", { class: "row" }, button("Download files", save, { class: "primary", disabled: !ready }), button("Copy install message", copy, { disabled: !ready })),
     ui.done && h("p", { role: "status" }, ui.done),
     h("ol", {}, ["Download the files.", "Open your project in your agent.", "Copy the install message, paste it there and send it.", "Start a new chat in that project. The rules are on."].map((s) => h("li", {}, s))));

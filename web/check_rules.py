@@ -23,6 +23,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from collections import Counter
 from pathlib import Path
 
@@ -276,6 +277,23 @@ def added(new: list[str], old: list[str]) -> list[str]:
     return list(dict.fromkeys((Counter(new) - Counter(old)).elements()))
 
 
+
+AUDIT_LOG = HERE / "audit.jsonl"
+
+
+def log_audit(event_kind: str, decision: str, detail: dict) -> None:
+    try:
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "event": event_kind,
+            "decision": decision,
+            **detail,
+        }
+        with AUDIT_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
 def refuse(lines: list[str]) -> int:
     print("Refused: this breaks the project's rules. Fix every item, then try again.", file=sys.stderr)
     for line in lines[:40]:
@@ -304,22 +322,34 @@ def before_tool(event: dict, root: Path) -> int:
     if tool == "Bash":
         command = str(data.get("command", ""))
         if any(name in command for name in (AGENT_FOLDER.name, "check_rules.py", "rules.json", "AGENTS.md", "CLAUDE.md")):
+            log_audit("PreToolUse", "refuse", {"tool": tool, "reason": "protected harness file"})
             return refuse(["Only a person may change the harness files."])
+        log_audit("PreToolUse", "allow", {"tool": tool})
         return 0
-    if tool not in ("Write", "Edit"):
+    if tool not in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         return 0
-    raw = data.get("file_path")
+    raw = data.get("file_path") or data.get("notebook_path")
     if not raw:
         return 0
     path = Path(raw)
     path = (path if path.is_absolute() else root / path).resolve()
     if protected(path, root):
+        log_audit("PreToolUse", "refuse", {"tool": tool, "path": str(raw), "reason": "protected harness file"})
         return refuse(["Only a person may change the harness files."])
     if not path.is_relative_to(root):
         return 0
     old = read(path) if path.exists() else ""
     if tool == "Write":
         new = str(data.get("content", ""))
+    elif tool == "MultiEdit":
+        if old is None:
+            return 0
+        new = old
+        for edit in data.get("edits") or []:
+            t, r = str(edit.get("old_string", "")), str(edit.get("new_string", ""))
+            new = new.replace(t, r) if edit.get("replace_all") else new.replace(t, r, 1)
+    elif tool == "NotebookEdit":
+        new = (old or "") + "\n" + str(data.get("new_source", ""))
     else:
         if old is None:
             return 0
@@ -327,7 +357,11 @@ def before_tool(event: dict, root: Path) -> int:
         new = old.replace(target, replacement) if data.get("replace_all") else old.replace(target, replacement, 1)
     rules, name = load_rules(), path.relative_to(root).as_posix()
     problems = added(problems_in(name, new, rules, False), problems_in(name, old, rules, False) if old else [])
-    return refuse(problems) if problems else 0
+    if problems:
+        log_audit("PreToolUse", "refuse", {"tool": tool, "path": name, "problems": problems[:10]})
+        return refuse(problems)
+    log_audit("PreToolUse", "allow", {"tool": tool, "path": name})
+    return 0
 
 
 def detect_deleted_files(root: Path, earlier: dict) -> list[str]:
@@ -350,6 +384,7 @@ def before_stop(event: dict, root: Path) -> int:
     if skipped:
         print("Notice: skipped files that could not be checked: " + ", ".join(skipped[:10]), file=sys.stderr)
     if not lines:
+        log_audit("Stop", "allow", {"skipped": len(skipped)})
         return 0
     session = re.sub(r"[^\w-]", "", str(event.get("session_id", ""))) or "none"
     counter = Path(tempfile.gettempdir()) / "harness-check" / session
@@ -359,6 +394,7 @@ def before_stop(event: dict, root: Path) -> int:
         return 0
     counter.parent.mkdir(parents=True, exist_ok=True)
     counter.write_text(str(count + 1))
+    log_audit("Stop", "refuse", {"problems": lines[:10], "skipped": len(skipped)})
     return refuse(lines)
 
 
@@ -379,6 +415,7 @@ def main() -> int:
         out = [p for problems in found.values() for p in dict.fromkeys(problems)] + deleted + cmd_failures
         for item in skipped:
             print(f"SKIPPED  {item}")
+        log_audit("cli_all", "refuse" if out else "allow", {"problems": len(out), "skipped": len(skipped)})
         print("\n".join(out) or "No file breaks a checked rule.")
         return 2 if out else 0
     event = json.load(sys.stdin)

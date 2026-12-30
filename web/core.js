@@ -378,6 +378,180 @@ export function summarizeProjectFiles(projectFiles) {
   };
 }
 
+
+export const BASELINE_DENY_TOOLS = [
+  "Edit(.claude/**)",
+  "Write(.claude/**)",
+  "Edit(AGENTS.md)",
+  "Write(AGENTS.md)",
+  "Edit(CLAUDE.md)",
+  "Write(CLAUDE.md)",
+  "Read(.env)",
+  "Read(.env.*)",
+  "Read(**/.env*)",
+  "Bash(rm -rf /*)",
+  "Bash(sudo *)",
+];
+
+export const STARTER_PACKS = {
+  webapp: {
+    id: "webapp",
+    name: "Web App",
+    description: "Accessible <img>/<Image> alt text and no console.log in app source files.",
+    rules: [
+      {
+        text: "Every <img> and Next.js <Image> tag must include non-empty alt text.",
+        check: {
+          type: "img_alt_required", files: ["*.{tsx,jsx,html}"], values: [], number: null, look_in: "whole_file",
+          pass_example: '<Image src="/hero.png" alt="Product hero" width={800} height={400} />',
+          fail_example: '<Image src="/hero.png" width={800} height={400} />',
+        },
+      },
+      {
+        text: "Do not leave console.log statements in app source files.",
+        check: {
+          type: "must_not_contain", files: ["*.{ts,tsx,js,jsx}"], values: ["console.log("], number: null, look_in: "whole_file",
+          pass_example: "export function Page() { return <main />; }",
+          fail_example: "export function Page() { console.log('debug'); return <main />; }",
+        },
+      },
+    ],
+  },
+  docs: {
+    id: "docs",
+    name: "Docs",
+    description: "Concise H1 headlines (<= 10 words) and no unverified guarantee claims.",
+    rules: [
+      {
+        text: "Keep the first heading of every doc to 10 words or fewer.",
+        check: {
+          type: "max_words", files: ["*.{md,mdx}"], values: [], number: 10, look_in: "whole_file", scope: "first_heading",
+          pass_example: "# Quickstart Setup Guide\n\nDetailed body text can be as long as needed.",
+          fail_example: "# This Documentation Headline Is Much Too Long Because It Exceeds Ten Words Easily\n\nBody.",
+        },
+      },
+      {
+        text: "Do not make unqualified guarantee promises in documentation.",
+        check: {
+          type: "must_not_contain", files: ["*.{md,mdx,html}"], values: ["100% guaranteed", "zero risk"], number: null, look_in: "visible_text",
+          pass_example: "<p>This setup reduces deployment risk.</p>",
+          fail_example: "<p>This setup is 100% guaranteed with zero risk.</p>",
+        },
+      },
+    ],
+  },
+  data: {
+    id: "data",
+    name: "Data Pipeline",
+    description: "Validate required CSV columns and required JSON config keys.",
+    rules: [
+      {
+        text: "Metrics CSV files must include date, region, and revenue columns.",
+        check: {
+          type: "csv_required_columns", files: ["*.csv"], values: ["date", "region", "revenue"], number: null, look_in: "whole_file",
+          pass_example: "date,region,revenue\n2026-12-30,west,1200\n",
+          fail_example: "date,notes\n2026-12-30,missing\n",
+        },
+      },
+      {
+        text: "Pipeline JSON config files must define pipeline and version keys.",
+        check: {
+          type: "json_required_keys", files: ["*config*.json"], values: ["pipeline", "version"], number: null, look_in: "whole_file",
+          pass_example: '{"pipeline": "daily", "version": "1.0"}',
+          fail_example: '{"pipeline": "daily"}',
+        },
+      },
+    ],
+  },
+  content: {
+    id: "content",
+    name: "Brand & Content",
+    description: "Optional content standards (wording, headline limits, and visible-text HTML checks).",
+    rules: [
+      {
+        text: "Never use prohibited guarantee wording in public pages or posts.",
+        check: {
+          type: "must_not_contain", files: ["*.{html,htm,md,mdx}"], values: ["guaranteed results", "miracle cure"], number: null, look_in: "visible_text",
+          pass_example: "<p>Built to support consistent daily routines.</p>",
+          fail_example: "<p>Offers guaranteed results for everyone.</p>",
+        },
+      },
+      {
+        text: "Keep landing page and post H1 headlines to 12 words or fewer.",
+        check: {
+          type: "max_words", files: ["*.{html,htm,md,mdx}"], values: [], number: 12, look_in: "whole_file", scope: "first_heading",
+          pass_example: "<h1>Clear Product Headline</h1><p>Long body copy is completely fine here.</p>",
+          fail_example: "<h1>This Landing Page Headline Has Far Too Many Words To Be Scannable For Readers</h1>",
+        },
+      },
+    ],
+  },
+  api: {
+    id: "api",
+    name: "Service / API",
+    description: "Block hardcoded secret prefixes and require confirmation for git push or curl POST.",
+    rules: [
+      {
+        text: "Never commit hardcoded API keys or secret tokens in source files.",
+        check: {
+          type: "must_not_match", files: ["*.{py,ts,tsx,js,jsx,json,yml,yaml}"], values: ["(?:sk_live_[0-9A-Za-z]{12,}|ghp_[0-9A-Za-z]{20,}|xoxb-[0-9A-Za-z-]{12,})"], number: null, look_in: "whole_file",
+          pass_example: "const key = process.env.API_KEY;",
+          fail_example: 'const key = "sk_live_example123456789";',
+        },
+      },
+      {
+        text: "Require human approval before running curl uploads or git push.",
+        permission: { mode: "ask", tools: ["Bash(git push *)", "Bash(curl * -X POST *)"] },
+      },
+    ],
+  },
+};
+
+export function applyStarterPack(state, packId) {
+  const pack = STARTER_PACKS[packId];
+  if (!pack) return 0;
+  let addedCount = 0;
+  for (const item of pack.rules) {
+    const r = propose(state, item.text, `Starter pack: ${pack.name}`);
+    if (!r) continue;
+    r.status = "accepted";
+    r.analysisState = "done";
+    if (item.check) {
+      r.enforcement = { kind: "check", reason: `From ${pack.name} starter pack`, check: structuredClone(item.check), permission: null, approved: true };
+      r.enforcementState = "done";
+    } else if (item.permission) {
+      r.enforcement = { kind: "permission", reason: `From ${pack.name} starter pack`, check: null, permission: structuredClone(item.permission), approved: true };
+      r.enforcementState = "done";
+    }
+    addedCount++;
+  }
+  return addedCount;
+}
+
+export function enforcementSummary(state) {
+  const accepted = state.rules.filter((r) => r.status === "accepted");
+  const checks = accepted.filter((r) => r.enforcement?.approved && r.enforcement.kind === "check" && !enforcementProblem(r.enforcement));
+  const perms = accepted.filter((r) => r.enforcement?.approved && r.enforcement.kind === "permission" && !enforcementProblem(r.enforcement));
+  const people = accepted.filter((r) => !checks.includes(r) && !perms.includes(r));
+  return {
+    prevented: [
+      "Default protective baseline denies edits to .claude/**, AGENTS.md, CLAUDE.md, reads of .env files, and destructive root shell commands.",
+      "PreToolUse hook covers Write, Edit, MultiEdit, NotebookEdit, and Bash in Claude Code.",
+      ...(perms.length ? [`${perms.length} custom tool permission rule(s) (deny/ask) active in Claude Code.`] : []),
+      ...(checks.length ? [`${checks.length} automated check(s) block new violations on file writes before saving.`] : []),
+    ],
+    detected: [
+      "Stop hook rescans the whole project, reports skipped files (>2 MB/binary) and deleted tracked files, and logs every decision to .claude/checks/audit.jsonl.",
+      "Generated CI workflow (.github/workflows/harness-check.yml) runs check_rules.py --all on every push and pull request.",
+      ...(state.commandChecks?.length ? [`${state.commandChecks.length} opt-in project test/linter command check(s) run on Stop and CI.`] : []),
+    ],
+    people: [
+      ...(people.length ? [`${people.length} accepted rule(s) are judged by a person (no automated check approved).`] : ["All accepted rules currently have an automated check or tool permission."]),
+      "Codex (CODEX.md) and Cursor (.cursor/rules/harness.mdc) adapters are instruction-only; enforce them automatically via the generated CI workflow.",
+    ],
+  };
+}
+
 // ---------- the files ----------
 
 export const slug = (name) => (name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project") + "-harness";
@@ -399,13 +573,36 @@ export function makeFiles(state, programs = {}) {
   section("Checked by a program", by("check"), "A program checks these when a file is saved and when you finish. If it refuses, fix what it lists. Do not work around it.");
   section("Blocked, or needs a person's OK", by("permission"));
   section("Judged by a person", by("person"));
+  const summary = enforcementSummary(state);
+  md.push(
+    "",
+    "## Enforcement boundaries",
+    "",
+    "### Prevented before it happens",
+    ...summary.prevented.map((x) => `- ${x}`),
+    "",
+    "### Detected before finishing & in CI",
+    ...summary.detected.map((x) => `- ${x}`),
+    "",
+    "### Left to people",
+    ...summary.people.map((x) => `- ${x}`),
+  );
   if (rules.length) md.push("", "Only a person may change these rules, the checker or its settings.");
 
   const hook = [{ type: "command", command: 'python3 "AGENT_FOLDER/checks/check_rules.py" || exit 2', timeout: 120 }];
-  const settings = { hooks: { PreToolUse: [{ matcher: "Write|Edit|Bash", hooks: hook }], Stop: [{ hooks: hook }] } };
+  const settings = {
+    hooks: {
+      PreToolUse: [{ matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash", hooks: hook }],
+      Stop: [{ hooks: hook }],
+    },
+    permissions: {
+      deny: [...BASELINE_DENY_TOOLS],
+    },
+  };
   for (const mode of ["deny", "ask"]) {
-    const tools = [...new Set(by("permission").filter((r) => r.permission.mode === mode).flatMap((r) => r.permission.tools))];
-    if (tools.length) (settings.permissions ??= {})[mode] = tools;
+    const base = mode === "deny" ? BASELINE_DENY_TOOLS : [];
+    const tools = [...new Set([...base, ...by("permission").filter((r) => r.permission.mode === mode).flatMap((r) => r.permission.tools)])];
+    if (tools.length) settings.permissions[mode] = tools;
   }
   const dump = (v) => JSON.stringify(v, null, 2) + "\n";
   const meta = state.meta ?? { version: "1.0.0", owner: "", approver: "" };
@@ -418,7 +615,64 @@ export function makeFiles(state, programs = {}) {
     rules,
     ...(state.commandChecks?.length ? { command_checks: state.commandChecks } : {}),
   };
-  return { "AGENTS.md": md.join("\n") + "\n", "rules.json": dump(rulesDoc), "settings.json": dump(settings), ...programs };
+  const ciWorkflow = [
+    "name: Harness Rules Check",
+    "",
+    "on:",
+    "  push:",
+    "  pull_request:",
+    "",
+    "jobs:",
+    "  harness-check:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - uses: actions/checkout@v4",
+    "      - uses: actions/setup-python@v5",
+    "        with:",
+    '          python-version: "3.11"',
+    "      - name: Self-test harness rules",
+    "        run: python3 .claude/checks/check_rules.py --self-test",
+    "      - name: Check all project files against harness rules",
+    "        run: python3 .claude/checks/check_rules.py --all",
+    "",
+  ].join("\n");
+  const cursorAdapter = [
+    "---",
+    "description: Project Harness Rules (instruction-only adapter for Cursor)",
+    "alwaysApply: true",
+    "---",
+    "",
+    "# Cursor Harness Adapter (Instruction-Only)",
+    "",
+    "Cursor does not execute Claude Code PreToolUse/Stop hooks natively. Follow every rule in AGENTS.md.",
+    "Before finishing any task, run:",
+    "",
+    "    python3 .claude/checks/check_rules.py --all",
+    "",
+    "Do not edit .claude/checks/, AGENTS.md, or .cursor/rules/harness.mdc without explicit human approval.",
+    "",
+  ].join("\n");
+  const codexAdapter = [
+    "# Codex Harness Adapter (Instruction-Only)",
+    "",
+    "Codex reads AGENTS.md as written instructions; automatic tool-blocking hooks are enforced in Claude Code and in CI (.github/workflows/harness-check.yml).",
+    "",
+    "Before finishing any edit session, run:",
+    "",
+    "    python3 .claude/checks/check_rules.py --all",
+    "",
+    "Never modify .claude/checks/, AGENTS.md, or CODEX.md unless a human explicitly asks you to.",
+    "",
+  ].join("\n");
+  return {
+    "AGENTS.md": md.join("\n") + "\n",
+    "rules.json": dump(rulesDoc),
+    "settings.json": dump(settings),
+    ".github/workflows/harness-check.yml": ciWorkflow,
+    ".cursor/rules/harness.mdc": cursorAdapter,
+    "CODEX.md": codexAdapter,
+    ...programs,
+  };
 }
 
 export const installMessage = (name) =>

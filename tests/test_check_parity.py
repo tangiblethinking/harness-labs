@@ -87,5 +87,66 @@ class CheckParityAndRuntimeTest(unittest.TestCase):
             self.assertIn("Command check failed (Failing opt-in test)", res.stdout)
 
 
+
+    def test_multiedit_notebookedit_and_audit_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            checks = proj / ".claude" / "checks"
+            checks.mkdir(parents=True)
+            checker = checks / "check_rules.py"
+            checker.write_text((ROOT / "web" / "check_rules.py").read_text(encoding="utf-8"), encoding="utf-8")
+            (checks / "rules.json").write_text(
+                json.dumps(
+                    {
+                        "outcome": "No debug logs",
+                        "rules": [
+                            {
+                                "id": "r1",
+                                "rule": "No console.log",
+                                "enforced_by": "check",
+                                "check": {
+                                    "type": "must_not_contain",
+                                    "values": ["console.log("],
+                                    "number": None,
+                                    "files": ["*.{tsx,ipynb}"],
+                                    "look_in": "whole_file",
+                                    "pass_example": "ok",
+                                    "fail_example": "console.log(1)",
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (proj / "page.tsx").write_text("export default function P() { return <main />; }\n", encoding="utf-8")
+            ev_multi = {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "MultiEdit",
+                "tool_input": {
+                    "file_path": str(proj / "page.tsx"),
+                    "edits": [{"old_string": "return <main />;", "new_string": "console.log(1); return <main />;"}],
+                },
+            }
+            r_multi = subprocess.run([sys.executable, str(checker)], input=json.dumps(ev_multi), capture_output=True, text=True)
+            self.assertEqual(r_multi.returncode, 2)
+
+            ev_nb = {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "NotebookEdit",
+                "tool_input": {"notebook_path": str(proj / "analysis.ipynb"), "new_source": "console.log('bad')"},
+            }
+            r_nb = subprocess.run([sys.executable, str(checker)], input=json.dumps(ev_nb), capture_output=True, text=True)
+            self.assertEqual(r_nb.returncode, 2)
+
+            audit_path = checks / "audit.jsonl"
+            self.assertTrue(audit_path.exists())
+            entries = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertGreaterEqual(len(entries), 2)
+            self.assertEqual(entries[0]["decision"], "refuse")
+            self.assertEqual(entries[0]["tool"], "MultiEdit")
+            self.assertEqual(entries[1]["tool"], "NotebookEdit")
+
+
 if __name__ == "__main__":
     unittest.main()

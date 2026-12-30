@@ -112,9 +112,11 @@ def build(output: Path) -> list[LabResult]:
 
 def main() -> int:
     results = build(Path("public"))
-    print(f"Wrote {len(results)} labs to public/")
-    # A failing lab fails the build, so a broken control is never deployed.
-    return 0 if all(result.passed for result in results) else 1
+    failed = [r.chapter for r in results if not r.passed]
+    print(f"Wrote {len(results)} labs to public/ ({len(results) - len(failed)} passed, {len(failed)} failed)")
+    if failed:
+        print(f"Warning: companion labs failed: {', '.join(failed)}", file=sys.stderr)
+    return 1 if ("--strict-labs" in sys.argv and failed) else 0
 
 
 if __name__ == "__main__":

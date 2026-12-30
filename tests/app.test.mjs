@@ -307,7 +307,7 @@ test("installing keeps what was there and replaces the older version", async () 
   for (const r of s.rules) if (r.text === "Ask before sending") core.deleteRule(s, r.id);
   await install(core.makeFiles(s, programs), project);
   const settings = JSON.parse(readFileSync(join(project, ".claude/settings.json"))), notes = readFileSync(join(project, "CLAUDE.md"), "utf8");
-  assert.deepEqual(settings.permissions, { deny: ["Read(./x)"] });
+  assert.deepEqual(settings.permissions, { deny: ["Read(./x)", ...core.BASELINE_DENY_TOOLS] });
   assert.equal(settings.model, "x");
   assert.deepEqual(settings.hooks.Stop.length, 2);
   assert.ok(notes.startsWith("My own notes") && notes.match(/harness:start/g).length === 1 && !notes.includes("Ask before sending"));
@@ -429,4 +429,30 @@ test("project folder summary and pre-download real-file rule testing", () => {
   assert.equal(report.checkedFiles, 1);
   assert.equal(report.findings.length, 1);
   assert.equal(report.findings[0].file, "app/page.tsx");
+});
+
+test("Batch 4: protective baseline, enforcement summary, CI workflow, Codex/Cursor adapters, and mixable starter packs", () => {
+  const s = core.newState();
+  s.name = "Multi Pack App";
+  s.outcome = "Ship safe app and docs";
+  // Blank start has 0 rules
+  assert.equal(s.rules.length, 0);
+  // Mix two starter packs without duplicates
+  const n1 = core.applyStarterPack(s, "webapp");
+  const n2 = core.applyStarterPack(s, "content");
+  const nDup = core.applyStarterPack(s, "webapp");
+  assert.ok(n1 >= 2 && n2 >= 2 && nDup === 0);
+
+  const files = core.makeFiles(s, { ...programs, LICENSE: read("LICENSE") });
+  const settings = JSON.parse(files["settings.json"]);
+  assert.ok(settings.hooks.PreToolUse[0].matcher.includes("MultiEdit"));
+  assert.ok(settings.hooks.PreToolUse[0].matcher.includes("NotebookEdit"));
+  assert.ok(settings.permissions.deny.includes("Edit(.claude/**)"));
+  assert.ok(settings.permissions.deny.includes("Read(.env)"));
+  assert.ok(files[".github/workflows/harness-check.yml"].includes("check_rules.py --all"));
+  assert.ok(files[".cursor/rules/harness.mdc"].includes("Instruction-Only"));
+  assert.ok(files["CODEX.md"].includes("Instruction-Only"));
+  assert.ok(files["AGENTS.md"].includes("Prevented before it happens"));
+  assert.ok(files["AGENTS.md"].includes("Detected before finishing & in CI"));
+  assert.ok(files["AGENTS.md"].includes("Left to people"));
 });
