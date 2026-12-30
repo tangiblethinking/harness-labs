@@ -47,6 +47,8 @@
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   main { padding-top: 24px; padding-bottom: 48px; display: grid; grid-template-columns: 340px 1fr; gap: 24px; align-items: start; }
   @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  main > * { min-width: 0; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
   .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; padding: 14px 16px; border-bottom: 1px solid var(--line); }
   #lab-list { list-style: none; margin: 0; padding: 6px; }
