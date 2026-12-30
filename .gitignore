@@ -17,3 +17,5 @@ run-output/
 
 sample_chapters/
 scripts/
+
+.vercel/

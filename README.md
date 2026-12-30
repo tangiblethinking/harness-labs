@@ -91,3 +91,27 @@ The repository has three layers. The first layer is `harnesslab/`, which contain
 The second layer is `chapters/`. Each chapter folder contains its own `scenario.py`, `run.py`, README, and `LabResult/` folder. The scenario implements the chapter's executable teaching case. The runner keeps the direct module command simple. The README explains the security pattern, the failure mode, the long-running-agent concern, and the interpretation of the returned evidence. The `LabResult/` folder preserves a real run as JSON plus raw command output. Chapter folders should remain independent teaching modules; a student should be able to study Chapter 4 intent contracts without needing to understand every detail of Chapter 9 fleet coordination.
 
 The third layer is the quality and release layer. `tests/` verifies the core contract and confirms that every registered lab runs. `.github/workflows/ci.yml` runs unit tests and executes every chapter lab across supported Python versions. `CONTRACTS.md` records the interface rules that chapter implementations must preserve. `SECURITY.md` clarifies that the project contains simulated unsafe paths for teaching, while still treating framework bugs, misleading controls, or accidental leakage as real security issues.
+
+## Web Interface and Vercel Deployment
+
+This fork adds a small web layer so the labs can be run from a browser. The original lab code, CLI, and tests are unchanged.
+
+- `api/labs.py` serves `GET /api/labs`, which lists the ten labs with their titles and descriptions.
+- `api/run.py` serves `GET /api/run?lab=ch07` (or `lab=all`), which runs the lab and returns its `LabResult` as JSON.
+- `public/index.html` is a static page that lists the labs, runs them, and shows each decision as a card (approved, blocked, quarantined, escalated, rewritten, or warning) with the reason, the controls involved, the artifacts, and the raw JSON.
+- `vercel.json` serves `public/index.html` at `/` and at `/harness`, and maps `/harness/api/*` to `/api/*`, so the site also works when it is mounted under a `/harness` sub-path. The page resolves API paths relative to its own location.
+
+Each lab's `run()` takes no arguments, so every lab runs its fixed scenario. The only input is the lab selector.
+
+To deploy, import this repository into Vercel (framework preset: Other) and deploy. No build command, environment variables, or dependencies are required. Pushes to `main` redeploy automatically when the project is connected to GitHub.
+
+To test the API locally without Vercel:
+
+```bash
+python -m unittest discover -s tests
+python -m http.server 8000   # serves public/ only through Vercel rewrites; use `vercel dev` for the full site
+```
+
+### Attribution
+
+The lab code comes from [PacktPublishing/Harness-Engineering-Design-Patterns](https://github.com/PacktPublishing/Harness-Engineering-Design-Patterns), the companion repository for *Harness Engineering: Design Patterns for Securing Long-Horizon Multi-Agent AI Systems* by Ken Huang, Chris Hughes, and Rob van der Veer. It is licensed under the Apache License 2.0 (see `LICENSE`). This fork adds the web interface and Vercel configuration described above.

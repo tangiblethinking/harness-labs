@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/", "destination": "/public/index.html" },
+    { "source": "/harness", "destination": "/public/index.html" },
+    { "source": "/harness/", "destination": "/public/index.html" },
+    { "source": "/harness/index.html", "destination": "/public/index.html" },
+    { "source": "/harness/api/:path*", "destination": "/api/:path*" }
+  ],
+  "functions": {
+    "api/*.py": {
+      "includeFiles": "{harnesslab/**,chapters/**,api/**}",
+      "excludeFiles": "{chapters/**/LabResult/**,tests/**}"
+    }
+  }
+}
