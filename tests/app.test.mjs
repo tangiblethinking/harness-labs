@@ -67,7 +67,7 @@ test("files contain accepted rules only", () => {
 
 test("the app has only the approved boxes", () => {
   const source = read("web/app.js"), page = read("web/index.html");
-  const approved = ["key", "keyFile", "outcome", "work", "links", "files", "answer", "outcomeReply", "answer-${rule.id}-${i}", "newRule", "importRules", "edit-", "bad-", "good-", "mfiles-", "mvals-", "mnum-", "mgood-", "mbad-", "mtools-", "name", "metaVersion", "metaOwner", "metaApprover"];
+  const approved = ["key", "keyFile", "outcome", "work", "links", "files", "projectFolder", "answer", "outcomeReply", "answer-${rule.id}-${i}", "newRule", "importRules", "edit-", "bad-", "good-", "mfiles-", "mvals-", "mnum-", "mgood-", "mbad-", "mtools-", "name", "metaVersion", "metaOwner", "metaApprover", "cmdCheck"];
   const made = [...source.matchAll(/\bbox\(["`]([^"`]+)["`]/g), ...source.matchAll(/h\("input", \{ id: "([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(made)].sort(), [...approved].sort());
   const other = source.replace(/function box[\s\S]*?\n\}/, "").match(/h\("(?:textarea|select)"|createElement\("(?:input|textarea|select)|contenteditable|innerHTML/gi);
@@ -84,7 +84,7 @@ test("no AI key is in any project file", () => {
 
 test("the app contacts only approved services", () => {
   const approved = ["generativelanguage.googleapis.com", "aistudio.google.com", "platform.openai.com", "console.anthropic.com", "console.x.ai"];
-  for (const f of readdirSync(join(root, "web"))) {
+  for (const f of readdirSync(join(root, "web")).filter((x) => x !== "__pycache__" && !x.startsWith("."))) {
     const hosts = [...read(`web/${f}`).matchAll(/\b(?:https?|wss?):\/\/([\w.-]+)/g)].map((m) => m[1]);
     for (const host of hosts) assert.ok(approved.includes(host), `${f} contacts ${host}`);
   }
@@ -392,4 +392,41 @@ test("keyless manual check creation and rules.json save/import with metadata", (
   assert.equal(s2.meta.owner, "Design Ops");
   assert.equal(s2.meta.approver, "Christopher Kenreigh");
   assert.equal(s2.rules[0].enforcement.approved, true);
+});
+
+test("shared check parity cases match Python checker", () => {
+  const cases = JSON.parse(read("tests/shared_check_cases.json"));
+  for (const c of cases) {
+    assert.ok(c.check.files.some((p) => core.fileMatches(p, c.file)), `glob mismatch on ${c.name}`);
+    const problems = core.runCheck(c.check, c.file, c.text);
+    if (c.expectPass) assert.deepEqual(problems, [], `expected pass for ${c.name}`);
+    else assert.ok(problems.length > 0, `expected fail for ${c.name}`);
+  }
+});
+
+test("project folder summary and pre-download real-file rule testing", () => {
+  const s = core.newState();
+  s.outcome = "Images have alt text and CSV has required columns";
+  s.projectFiles = [
+    { path: "app/page.tsx", size: 80, text: '<Image src="/a.png" width={10} height={10} />' },
+    { path: "data/metrics.csv", size: 40, text: "date,region,revenue\n2026-12-30,west,10\n" },
+  ];
+  const summary = core.summarizeProjectFiles(s.projectFiles);
+  assert.equal(summary.file_count, 2);
+  assert.equal(summary.extensions[".tsx"], 1);
+
+  const r1 = core.propose(s, "Every image must have alt text", "manual");
+  core.acceptRule(s, r1.id);
+  const err = core.setManualEnforcement(s, r1.id, {
+    kind: "check", reason: "manual", permission: null,
+    check: {
+      type: "img_alt_required", files: ["*.{tsx,jsx,html}"], values: [], number: null, look_in: "whole_file",
+      pass_example: '<Image src="/a.png" alt="ok" />', fail_example: '<Image src="/a.png" />',
+    },
+  });
+  assert.equal(err, "");
+  const report = core.testRulesAgainstFiles(s);
+  assert.equal(report.checkedFiles, 1);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].file, "app/page.tsx");
 });

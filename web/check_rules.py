@@ -4,7 +4,9 @@
 The agent's app runs this by itself:
   PreToolUse  refuses a Write or Edit that would add a new problem, and any
               change to the rules themselves
-  Stop        refuses "done" while files break a rule, however they were made
+  Stop        refuses "done" while files break a rule, however they were made,
+              reports skipped large files and deleted tracked files, and runs
+              any opt-in command checks (tests/linters)
 
 By hand:  python3 check_rules.py --all        checks the whole project
           python3 check_rules.py --self-test  tries every check on its examples
@@ -13,18 +15,21 @@ Exit code 2 means refused. Standard library only; Python 3.9 or later.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent  # installed as <project>/<agent folder>/checks
+HERE = Path(__file__).resolve().parent
 AGENT_FOLDER = HERE.parent
 SKIP_DIRS = {"node_modules", ".git", AGENT_FOLDER.name, ".next", ".venv", "venv", "__pycache__"}
-LATE = {"must_contain", "must_match", "min_words"}  # judged when work is finished, not on each save
+LATE = {"must_contain", "must_contain_all", "must_match", "min_words", "csv_required_columns", "json_required_keys"}
 MAX_BYTES = 2_000_000
 MAX_STOP_REFUSALS = 5
 
@@ -40,31 +45,118 @@ def visible_text(name: str, text: str) -> str:
     return text
 
 
+def expand_braces(pattern: str) -> list[str]:
+    m = re.search(r"\{([^{}]+)\}", pattern)
+    if not m:
+        return [pattern]
+    prefix, suffix = pattern[: m.start()], pattern[m.end() :]
+    out: list[str] = []
+    for part in m.group(1).split(","):
+        out.extend(expand_braces(prefix + part.strip() + suffix))
+    return out
+
+
 def file_matches(pattern: str, path: str) -> bool:
-    pattern = re.sub(r"^\.?/", "", pattern)
-    target = path if "/" in pattern else path.rsplit("/", 1)[-1]
+    clean_path = re.sub(r"^\.?/", "", path)
     special = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
-    parts = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
-    return bool(re.fullmatch("".join(special.get(p, re.escape(p)) for p in parts), target, re.I))
+    for pat in expand_braces(pattern.strip()):
+        pat = re.sub(r"^\.?/", "", pat)
+        target = clean_path if "/" in pat else clean_path.rsplit("/", 1)[-1]
+        parts = re.split(r"(\*\*/|\*\*|\*|\?)", pat)
+        if re.fullmatch("".join(special.get(p, re.escape(p)) for p in parts), target, re.I):
+            return True
+    return False
+
+
+def extract_scope(scope: str | None, name: str, text: str) -> str:
+    if not scope or scope == "whole_file":
+        return text
+    if scope == "first_heading":
+        md = re.search(r"^#{1,6}\s+(.+)$", text, flags=re.M)
+        if md:
+            return md.group(1).strip()
+        html = re.search(r"<h[1-6]\b[^>]*>([\s\S]*?)</h[1-6]>", text, flags=re.I)
+        if html:
+            return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", html.group(1))).strip()
+        return ""
+    if scope == "headings":
+        md = [m.group(1).strip() for m in re.finditer(r"^#{1,6}\s+(.+)$", text, flags=re.M)]
+        html = [
+            re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", m.group(1))).strip()
+            for m in re.finditer(r"<h[1-6]\b[^>]*>([\s\S]*?)</h[1-6]>", text, flags=re.I)
+        ]
+        return "\n".join(md + html)
+    if scope == "frontmatter":
+        fm = re.match(r"^---\r?\n([\s\S]*?)\r?\n---", text)
+        return fm.group(1) if fm else ""
+    if scope == "csv_header":
+        for line in text.splitlines():
+            if line.strip():
+                return line
+        return ""
+    return text
+
+
+def _parse_csv_header(text: str) -> list[str]:
+    for line in text.splitlines():
+        if line.strip():
+            row = next(csv.reader(io.StringIO(line)), [])
+            return [c.strip() for c in row]
+    return []
+
+
+def _has_json_path(obj: object, dot_path: str) -> bool:
+    cur = obj
+    for part in dot_path.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return False
+        cur = cur[part]
+    return True
+
+
+def _check_img_alt(text: str) -> list[str]:
+    problems: list[str] = []
+    for m in re.finditer(r"<(img|Image)\b([^>]*)>", text):
+        tag_name, attrs = m.group(1), m.group(2) or ""
+        alt_match = re.search(r'''\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|\{([^}]*)\})''', attrs, flags=re.I)
+        if not alt_match:
+            problems.append(f"<{tag_name}> tag is missing alt text")
+        else:
+            val = (alt_match.group(1) or alt_match.group(2) or alt_match.group(3) or "").strip()
+            if not val or val in ('""', "''"):
+                problems.append(f"<{tag_name}> tag has empty alt text")
+    return problems
 
 
 def run_check(check: dict, name: str, text: str) -> list[str]:
-    body = visible_text(name, text) if check["look_in"] == "visible_text" else text
-    kind, values, number = check["type"], check["values"], check["number"]
-    flat = re.sub(r"\s+", " ", body.lower())
+    raw_body = visible_text(name, text) if check.get("look_in") == "visible_text" else text
+    body = extract_scope(check.get("scope"), name, raw_body)
+    kind = check["type"]
+    values = check.get("values") or []
+    number = check.get("number")
+    cs = bool(check.get("case_sensitive"))
+
+    def norm(s: str) -> str:
+        return re.sub(r"\s+", " ", s if cs else s.lower())
+
+    flat = norm(body)
 
     def has(value: str) -> bool:
-        return re.sub(r"\s+", " ", value.lower()) in flat
+        return norm(value) in flat
 
     def found() -> list[str]:
-        matches = re.finditer(values[0], body, re.I | re.M | re.A)
+        flags = (re.M | re.A) if cs else (re.I | re.M | re.A)
+        matches = re.finditer(values[0], body, flags)
         return [m.group(1) if m.re.groups and m.group(1) is not None else m.group(0) for m in matches]
 
     def words() -> int:
-        return len([w for w in body.split() if re.search(r"[^\s!-/:-@\[-`{-~]", w)])
+        return len([w for w in body.split() if re.search(r"[^\s!-/:-@\[-\x60{-~]", w)])
 
     if kind == "must_contain":
         return [] if any(map(has, values)) else ["does not contain " + " or ".join(f'"{v}"' for v in values)]
+    if kind == "must_contain_all":
+        missing = [v for v in values if not has(v)]
+        return [f"is missing required text: {', '.join(chr(34) + v + chr(34) for v in missing)}"] if missing else []
     if kind == "must_not_contain":
         return [f'contains "{v}"' for v in values if has(v)]
     if kind == "must_match":
@@ -74,17 +166,36 @@ def run_check(check: dict, name: str, text: str) -> list[str]:
     if kind == "max_count":
         return [f"has more than {number}"] if len(found()) > number else []
     if kind == "only_allowed":
-        allowed = {v.lower() for v in values[1:]}
-        return [f'contains "{v[:80]}", which is not allowed' for v in found() if v.lower() not in allowed]
+        allowed = {v if cs else v.lower() for v in values[1:]}
+        return [f'contains "{v[:80]}", which is not allowed' for v in found() if (v if cs else v.lower()) not in allowed]
     if kind == "max_words":
         return [f"has more than {number} words"] if words() > number else []
     if kind == "min_words":
         return [f"has fewer than {number} words"] if words() < number else []
+    if kind == "csv_required_columns":
+        cols = [c if cs else c.lower() for c in _parse_csv_header(text)]
+        missing = [v for v in values if (v.strip() if cs else v.strip().lower()) not in cols]
+        return [f"CSV is missing required columns: {', '.join(missing)}"] if missing else []
+    if kind == "json_required_keys":
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return ["is not valid JSON"]
+        if not isinstance(parsed, dict):
+            return ["JSON root must be an object"]
+        missing = [k for k in values if not _has_json_path(parsed, k.strip())]
+        return [f"JSON is missing required keys: {', '.join(missing)}"] if missing else []
+    if kind == "img_alt_required":
+        return _check_img_alt(text)
     raise ValueError(f"unknown check type {kind}")
 
 
+def load_rules_doc() -> dict:
+    return json.loads((HERE / "rules.json").read_text(encoding="utf-8"))
+
+
 def load_rules() -> list[dict]:
-    return [r for r in json.loads((HERE / "rules.json").read_text(encoding="utf-8"))["rules"] if r.get("check")]
+    return [r for r in load_rules_doc().get("rules", []) if r.get("check")]
 
 
 def problems_in(path: str, text: str, rules: list[dict], finished: bool) -> list[str]:
@@ -98,30 +209,67 @@ def problems_in(path: str, text: str, rules: list[dict], finished: bool) -> list
     ]
 
 
-def read(path: Path) -> str | None:
-    """The file's text, or None when it is not a text file this can check."""
+def read_with_status(path: Path) -> tuple[str | None, str | None]:
+    """Returns (text, skip_reason)."""
     try:
-        if path.stat().st_size > MAX_BYTES:
-            return None
+        size = path.stat().st_size
+        if size > MAX_BYTES:
+            return None, f"exceeds {MAX_BYTES} bytes ({size} bytes)"
         data = path.read_bytes()
-    except OSError:
-        return None
-    return None if b"\0" in data else data.decode("utf-8", errors="replace")
+    except OSError as err:
+        return None, f"unreadable ({err})"
+    if b"\0" in data:
+        return None, "binary file"
+    return data.decode("utf-8", errors="replace"), None
 
 
-def scan(root: Path, rules: list[dict]) -> dict[str, list[str]]:
-    found = {}
+def read(path: Path) -> str | None:
+    text, _ = read_with_status(path)
+    return text
+
+
+def scan_detailed(root: Path, rules: list[dict]) -> tuple[dict[str, list[str]], list[str]]:
+    found: dict[str, list[str]] = {}
+    skipped: list[str] = []
     for folder, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for file in files:
             path = Path(folder) / file
             name = path.relative_to(root).as_posix()
             if any(file_matches(p, name) for r in rules for p in r["check"]["files"]):
-                text = read(path)
-                problems = problems_in(name, text, rules, True) if text is not None else []
+                text, reason = read_with_status(path)
+                if text is None:
+                    skipped.append(f"{name} ({reason})")
+                    continue
+                problems = problems_in(name, text, rules, True)
                 if problems:
                     found[name] = problems
+    return found, skipped
+
+
+def scan(root: Path, rules: list[dict]) -> dict[str, list[str]]:
+    found, _ = scan_detailed(root, rules)
     return found
+
+
+def run_command_checks(root: Path, doc: dict) -> list[str]:
+    failures: list[str] = []
+    for item in doc.get("command_checks", []):
+        if not item or not item.get("enabled"):
+            continue
+        cmd = item.get("command")
+        if not isinstance(cmd, list) or not cmd:
+            continue
+        label = item.get("label") or " ".join(str(x) for x in cmd)
+        try:
+            res = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=60)
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout or "").strip().splitlines()
+                tail = detail[-1][:140] if detail else f"exit {res.returncode}"
+                failures.append(f"Command check failed ({label}): {tail}")
+        except Exception as err:
+            failures.append(f"Command check error ({label}): {err}")
+    return failures
 
 
 def added(new: list[str], old: list[str]) -> list[str]:
@@ -138,42 +286,69 @@ def refuse(lines: list[str]) -> int:
 def self_test() -> list[str]:
     bad = []
     for rule in load_rules():
-        check = rule["check"]
-        name = "example.html" if any(re.search(r"\.html?$", f, re.I) for f in check["files"]) else "example.txt"
-        if run_check(check, name, check["pass_example"]):
-            bad.append(f"refuses its good example: {rule['rule']}")
-        if not run_check(check, name, check["fail_example"]):
-            bad.append(f"allows its bad example: {rule['rule']}")
+        c = rule["check"]
+        name = "example.html" if any(re.search(r"\.html?$", f, re.I) for f in c["files"]) else "example.txt"
+        if run_check(c, name, c["pass_example"]):
+            bad.append(f"{rule['id']} refuses its own good example")
+        if not run_check(c, name, c["fail_example"]):
+            bad.append(f"{rule['id']} allows its own bad example")
     return bad
 
 
+def protected(path: Path, root: Path) -> bool:
+    return path == root / "AGENTS.md" or path == root / "CLAUDE.md" or path.is_relative_to(AGENT_FOLDER)
+
+
 def before_tool(event: dict, root: Path) -> int:
-    data = event.get("tool_input", {})
-    if event.get("tool_name") == "Bash":
-        if re.search(re.escape(AGENT_FOLDER.name) + r"/(checks|settings)", data.get("command", "")):
-            return refuse(["Commands may not touch the rules or their settings. Only a person may change them."])
+    tool, data = event.get("tool_name", ""), event.get("tool_input") or {}
+    if tool == "Bash":
+        command = str(data.get("command", ""))
+        if any(name in command for name in (AGENT_FOLDER.name, "check_rules.py", "rules.json", "AGENTS.md", "CLAUDE.md")):
+            return refuse(["Only a person may change the harness files."])
         return 0
-    path = (root / data["file_path"]).resolve()
-    locked = [HERE, AGENT_FOLDER / "settings.json", AGENT_FOLDER / "settings.local.json"]
-    if any(path == p or p in path.parents for p in locked):
-        return refuse([f"{path.name} is part of the rules setup. Only a person may change it."])
-    if root not in path.parents:
+    if tool not in ("Write", "Edit"):
         return 0
-    old = (read(path) or "") if path.is_file() else ""
-    if "content" in data:
-        new = data["content"]
+    raw = data.get("file_path")
+    if not raw:
+        return 0
+    path = Path(raw)
+    path = (path if path.is_absolute() else root / path).resolve()
+    if protected(path, root):
+        return refuse(["Only a person may change the harness files."])
+    if not path.is_relative_to(root):
+        return 0
+    old = read(path) if path.exists() else ""
+    if tool == "Write":
+        new = str(data.get("content", ""))
     else:
-        before, after = data.get("old_string", ""), data.get("new_string", "")
-        new = old.replace(before, after, -1 if data.get("replace_all") else 1) if before else after
+        if old is None:
+            return 0
+        target, replacement = str(data.get("old_string", "")), str(data.get("new_string", ""))
+        new = old.replace(target, replacement) if data.get("replace_all") else old.replace(target, replacement, 1)
     rules, name = load_rules(), path.relative_to(root).as_posix()
     problems = added(problems_in(name, new, rules, False), problems_in(name, old, rules, False) if old else [])
     return refuse(problems) if problems else 0
 
 
+def detect_deleted_files(root: Path, earlier: dict) -> list[str]:
+    deleted: list[str] = []
+    for rel in earlier.keys():
+        if not (root / rel).exists():
+            deleted.append(f"Deleted tracked file: {rel}")
+    return deleted
+
+
 def before_stop(event: dict, root: Path) -> int:
     before_file = HERE / "before.json"
     earlier = json.loads(before_file.read_text(encoding="utf-8")) if before_file.exists() else {}
-    lines = [p for name, found in scan(root, load_rules()).items() for p in added(found, earlier.get(name, []))]
+    doc = load_rules_doc()
+    rules = [r for r in doc.get("rules", []) if r.get("check")]
+    found, skipped = scan_detailed(root, rules)
+    lines = [p for name, items in found.items() for p in added(items, earlier.get(name, []))]
+    lines.extend(detect_deleted_files(root, earlier))
+    lines.extend(run_command_checks(root, doc))
+    if skipped:
+        print("Notice: skipped files that could not be checked: " + ", ".join(skipped[:10]), file=sys.stderr)
     if not lines:
         return 0
     session = re.sub(r"[^\w-]", "", str(event.get("session_id", ""))) or "none"
@@ -194,9 +369,18 @@ def main() -> int:
         print("\n".join(f"BROKEN CHECK  {b}" for b in bad) or "Every check passed its own examples.")
         return 2 if bad else 0
     if "--all" in sys.argv:
-        found = scan(root, load_rules())
-        print("\n".join(p for problems in found.values() for p in dict.fromkeys(problems)) or "No file breaks a checked rule.")
-        return 2 if found else 0
+        doc = load_rules_doc()
+        rules = [r for r in doc.get("rules", []) if r.get("check")]
+        found, skipped = scan_detailed(root, rules)
+        cmd_failures = run_command_checks(root, doc)
+        before_file = HERE / "before.json"
+        earlier = json.loads(before_file.read_text(encoding="utf-8")) if before_file.exists() else {}
+        deleted = detect_deleted_files(root, earlier)
+        out = [p for problems in found.values() for p in dict.fromkeys(problems)] + deleted + cmd_failures
+        for item in skipped:
+            print(f"SKIPPED  {item}")
+        print("\n".join(out) or "No file breaks a checked rule.")
+        return 2 if out else 0
     event = json.load(sys.stdin)
     kind = event.get("hook_event_name")
     return before_tool(event, root) if kind == "PreToolUse" else before_stop(event, root) if kind == "Stop" else 0
@@ -205,6 +389,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as error:  # a broken checker must block, not wave work through
+    except Exception as error:
         print(f"The rules checker could not run: {error!r}", file=sys.stderr)
         sys.exit(2)

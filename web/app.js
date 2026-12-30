@@ -1,5 +1,5 @@
 // The wizard's screens. Every decision goes through a button the person presses.
-import { TOPICS, acceptRule, attachAnalysis, attachEnforcement, bibliography, decideEnforcement, deleteRule, editRule, enforcementProblem, exportRulesJson, importRulesJson, installMessage, makeFiles, newState, propose, restoreRule, setManualEnforcement, slug, zip } from "./core.js";
+import { TOPICS, acceptRule, attachAnalysis, attachEnforcement, bibliography, decideEnforcement, deleteRule, editRule, enforcementProblem, exportRulesJson, importRulesJson, installMessage, makeFiles, newState, propose, restoreRule, setManualEnforcement, slug, summarizeProjectFiles, testRulesAgainstFiles, zip } from "./core.js";
 import { AiError, MODELS, PROVIDERS, ask, testKey } from "./ai.js";
 
 const STEPS = ["Your project", "Questions", "Rules", "Files"];
@@ -39,7 +39,7 @@ const DOCUMENTS = {
 };
 
 const state = newState();
-const ui = { provider: readProvider(), key: readKey(), keyDraft: "", keyNote: null, checking: false, jobs: [], thrownAway: [], asking: false, error: "", fileNote: "", importNote: "", working: false, workError: "", editing: {}, manual: {}, tab: "AGENTS.md", done: "" };
+const ui = { provider: readProvider(), key: readKey(), keyDraft: "", keyNote: null, checking: false, jobs: [], thrownAway: [], asking: false, error: "", fileNote: "", importNote: "", folderNote: "", cmdText: "", working: false, workError: "", editing: {}, manual: {}, tab: "AGENTS.md", done: "" };
 let instruction = "", programs = null;
 
 // ---------- drawing ----------
@@ -253,6 +253,7 @@ function facts() {
     links: state.links.split(/\s+/).filter((l) => /^https?:\/\//i.test(l)),
     answers: state.answers.map(({ question, answer }) => ({ question, answer })),
     rules: state.rules.map(({ id, text, status, concern }) => ({ id, text, status, ...(concern ? { concern_already_raised: concern } : {}) })),
+    ...(state.projectFiles.length ? { project_summary: summarizeProjectFiles(state.projectFiles) } : {}),
   };
 }
 
@@ -340,8 +341,13 @@ function projectStep() {
     box("links", "Links to read, one per line (optional)", state.links, (v) => { state.links = v; }, { rows: 2, placeholder: "Paste one web address per line (style guide, API spec, docs)" }),
     h("p", { class: "label" }, "Files about the project (optional)"),
     h("p", { class: "hint" }, "Anything that shows how it should be: style guides, schemas, sample files, past work you liked or rejected."),
-    h("div", { class: "row" }, h("label", { class: "button", for: "files" }, "Add files"),
-      h("input", { id: "files", type: "file", multiple: true, class: "hidden", onchange: (e) => addFiles([...e.target.files]) })),
+    h("div", { class: "row" },
+      h("label", { class: "button", for: "files" }, "Add files"),
+      h("input", { id: "files", type: "file", multiple: true, class: "hidden", onchange: (e) => addFiles([...e.target.files]) }),
+      h("label", { class: "button", for: "projectFolder" }, "Import project folder"),
+      h("input", { id: "projectFolder", type: "file", webkitdirectory: true, multiple: true, class: "hidden", onchange: (e) => importProjectFolder([...e.target.files]) })),
+    state.projectFiles.length > 0 && h("p", { class: "hint" }, `Imported ${state.projectFiles.length} project file(s) for AI context and pre-download testing. `, button("Clear folder", () => { state.projectFiles = []; ui.folderNote = ""; render(); })),
+    ui.folderNote && h("p", { class: "hint" }, ui.folderNote),
     state.material.length > 0 && h("ul", { class: "plain" }, state.material.map((m, i) => h("li", {}, h("span", {}, m.name), button("Remove", () => { state.material.splice(i, 1); render(); }, { "aria-label": `Remove ${m.name}` })))),
     ui.fileNote && h("p", { class: "problem", role: "alert" }, ui.fileNote),
     h("div", { class: "row" },
@@ -362,6 +368,26 @@ async function addFiles(files) {
     state.material.push({ name: file.name, size: file.size, kind, ...(kind === "text" ? { text: new TextDecoder().decode(bytes) } : { type, data: await base64(file) }) });
   }
   ui.fileNote = refused.join(" ");
+  render();
+}
+
+
+const SKIP_FOLDER_SEGMENTS = new Set(["node_modules", ".git", ".next", ".venv", "venv", "__pycache__", "dist", "build"]);
+async function importProjectFolder(files) {
+  const loaded = [];
+  let bytesUsed = 0, skipped = 0;
+  for (const file of files) {
+    const rel = (file.webkitRelativePath || file.name).replace(/^[^/]+\//, "");
+    const parts = rel.split("/");
+    if (parts.some((p) => SKIP_FOLDER_SEGMENTS.has(p))) { skipped++; continue; }
+    if (file.size > 250_000 || bytesUsed + file.size > 4_000_000) { skipped++; continue; }
+    const buf = new Uint8Array(await file.arrayBuffer());
+    if (buf.includes(0)) { skipped++; continue; }
+    bytesUsed += file.size;
+    loaded.push({ path: rel, size: file.size, text: new TextDecoder().decode(buf) });
+  }
+  state.projectFiles = loaded;
+  ui.folderNote = skipped ? `Skipped ${skipped} binary, ignored, or large file(s).` : "";
   render();
 }
 
@@ -489,19 +515,34 @@ function challenge(rule, a) {
 }
 
 const FINDS = {
-  must_contain: "do not contain", must_not_contain: "contain", must_match: "do not have text matching", must_not_match: "have text matching",
-  max_count: "have too many matches of", only_allowed: "have anything outside this list", max_words: "have more words than", min_words: "have fewer words than",
+  must_contain: "do not contain", must_contain_all: "do not contain all of", must_not_contain: "contain",
+  must_match: "do not have text matching", must_not_match: "have text matching",
+  max_count: "have too many matches of", only_allowed: "have anything outside this list",
+  max_words: "have more words than", min_words: "have fewer words than",
+  csv_required_columns: "are missing required CSV columns", json_required_keys: "are missing required JSON keys",
+  img_alt_required: "have <img> or <Image> tags missing alt text",
 };
 
 const CHECK_TYPES = [
   ["must_not_contain", "Must not contain"],
-  ["must_contain", "Must contain"],
+  ["must_contain", "Must contain (any)"],
+  ["must_contain_all", "Must contain (all)"],
   ["must_not_match", "Must not match regex"],
   ["must_match", "Must match regex"],
   ["max_count", "Max regex matches"],
   ["only_allowed", "Only allowed values"],
   ["max_words", "Max words"],
   ["min_words", "Min words"],
+  ["csv_required_columns", "CSV columns"],
+  ["json_required_keys", "JSON keys"],
+  ["img_alt_required", "Image alt (<img>/<Image>)"],
+];
+const SCOPES = [
+  ["whole_file", "Whole file"],
+  ["first_heading", "First heading"],
+  ["headings", "All headings"],
+  ["frontmatter", "Frontmatter"],
+  ["csv_header", "CSV header"],
 ];
 
 function startManual(rule, kind) {
@@ -510,7 +551,7 @@ function startManual(rule, kind) {
   } else {
     ui.manual[rule.id] = {
       kind: "check", type: "must_not_contain", files: "*.*", values: "", number: "10",
-      look_in: "whole_file", pass_example: "", fail_example: "", reason: "Manual automatic check", error: "",
+      look_in: "whole_file", scope: "whole_file", case_sensitive: false, pass_example: "", fail_example: "", reason: "Manual automatic check", error: "",
     };
   }
   render();
@@ -526,13 +567,17 @@ function manualBuilder(rule) {
       candidate = { kind: "permission", reason: m.reason || "Manual permission", check: null, permission: { mode: m.mode, tools } };
     } else {
       const files = m.files.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
-      const values = /words/.test(m.type) ? [] : m.values.split("\n").map((s) => s.trim()).filter(Boolean);
+      const values = /words|img_alt_required/.test(m.type) ? [] : m.values.split("\n").map((s) => s.trim()).filter(Boolean);
       const number = /words|count/.test(m.type) ? Number(m.number) : null;
       candidate = {
         kind: "check",
         reason: m.reason || "Manual automatic check",
         permission: null,
-        check: { type: m.type, files, values, number: Number.isFinite(number) ? number : null, look_in: m.look_in, pass_example: m.pass_example, fail_example: m.fail_example },
+        check: {
+          type: m.type, files, values, number: Number.isFinite(number) ? number : null,
+          look_in: m.look_in, scope: m.scope || "whole_file", case_sensitive: Boolean(m.case_sensitive),
+          pass_example: m.pass_example, fail_example: m.fail_example,
+        },
       };
     }
     const err = setManualEnforcement(state, rule.id, candidate);
@@ -546,11 +591,15 @@ function manualBuilder(rule) {
       h("div", { class: "row", role: "group", "aria-label": "Check type" },
         CHECK_TYPES.map(([id, label]) => button(label, () => { m.type = id; m.error = ""; render(); }, { class: m.type === id ? "primary" : null, "aria-pressed": String(m.type === id) }))),
       box("mfiles-" + rule.id, "Files to check (comma-separated globs)", m.files, (v) => { m.files = v; }, { placeholder: "e.g., *.tsx, *.html, src/**/*.py" }),
-      !/words/.test(m.type) && box("mvals-" + rule.id, /match|count/.test(m.type) ? "Regular expression pattern" : m.type === "only_allowed" ? "Line 1: regex to find values; next lines: allowed values" : "Text values (one per line)", m.values, (v) => { m.values = v; }, { rows: 2 }),
+      !/words|img_alt_required/.test(m.type) && box("mvals-" + rule.id, /match|count/.test(m.type) ? "Regular expression pattern" : m.type === "only_allowed" ? "Line 1: regex to find values; next lines: allowed values" : m.type === "csv_required_columns" ? "Required CSV column names (one per line)" : m.type === "json_required_keys" ? "Required JSON dot-path keys (one per line)" : "Text values (one per line)", m.values, (v) => { m.values = v; }, { rows: 2 }),
       /words|count/.test(m.type) && box("mnum-" + rule.id, "Limit number", m.number, (v) => { m.number = v; }),
-      h("div", { class: "row", role: "group", "aria-label": "Look in" },
-        [["whole_file", "Whole file"], ["visible_text", "Visible text (HTML)"]].map(([id, label]) =>
-          button(label, () => { m.look_in = id; render(); }, { class: m.look_in === id ? "primary" : null, "aria-pressed": String(m.look_in === id) }))),
+      h("div", { class: "row", role: "group", "aria-label": "Scope" },
+        SCOPES.map(([id, label]) =>
+          button(label, () => { m.scope = id; render(); }, { class: m.scope === id ? "primary" : null, "aria-pressed": String(m.scope === id) }))),
+      h("div", { class: "row", role: "group", "aria-label": "Options" },
+        [["whole_file", "Raw text"], ["visible_text", "Visible text (HTML)"]].map(([id, label]) =>
+          button(label, () => { m.look_in = id; render(); }, { class: m.look_in === id ? "primary" : null, "aria-pressed": String(m.look_in === id) })),
+        button(m.case_sensitive ? "Case-sensitive: ON" : "Case-sensitive: OFF", () => { m.case_sensitive = !m.case_sensitive; render(); }, { class: m.case_sensitive ? "primary" : null, "aria-pressed": String(m.case_sensitive) })),
       box("mgood-" + rule.id, "Good example (must pass)", m.pass_example, (v) => { m.pass_example = v; }, { rows: 2 }),
       box("mbad-" + rule.id, "Bad example (must fail)", m.fail_example, (v) => { m.fail_example = v; }, { rows: 2 }),
     ] : [
@@ -612,6 +661,26 @@ function filesStep() {
       box("metaApprover", "Approver", state.meta.approver, (v) => { state.meta.approver = v; drawOutput(); }, { placeholder: "e.g., Christopher Kenreigh" })),
     h("p", {}, `${accepted().length} accepted ${accepted().length === 1 ? "rule is" : "rules are"} in the files.`, undecided() > 0 && ` ${undecided()} undecided, so left out.`, pending > 0 && ` ${pending} proposed ${pending === 1 ? "check is" : "checks are"} waiting for you, so ${pending === 1 ? "that rule counts" : "those rules count"} as judged by you.`),
     !programs && h("p", { class: "problem", role: "alert" }, "The page did not load fully. Reload it before you download."),
+    (() => {
+      const report = testRulesAgainstFiles(state);
+      return h("section", { class: "challenge", "aria-label": "Test rules against real files" },
+        h("p", {}, h("strong", {}, "Pre-download check on real project files: "),
+          report.totalFiles === 0
+            ? "Import a project folder or text files in Step 1 to test your rules before downloading."
+            : `Checked ${report.checkedFiles} of ${report.totalFiles} file(s) with ${report.activeChecks} active check(s): ${report.findings.length === 0 ? "0 issues found." : report.findings.length + " issue(s) found."}`),
+        report.findings.length > 0 && h("ul", {}, report.findings.slice(0, 20).map((f) => h("li", {}, `${f.file}: ${f.problem} (${f.rule})`))));
+    })(),
+    box("cmdCheck", "Opt-in project test or linter command (optional)", ui.cmdText, (v) => { ui.cmdText = v; }, { placeholder: "e.g., pytest -q  or  npm run lint" }),
+    h("div", { class: "row" },
+      button("Add command check", () => {
+        const parts = ui.cmdText.trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) return;
+        state.commandChecks.push({ id: "cmd" + (state.commandChecks.length + 1), label: ui.cmdText.trim(), command: parts, enabled: true });
+        ui.cmdText = "";
+        render();
+      })),
+    state.commandChecks.length > 0 && h("ul", { class: "plain" }, state.commandChecks.map((c, i) =>
+      h("li", {}, h("span", {}, `${c.label} (opt-in enabled)`), button("Remove", () => { state.commandChecks.splice(i, 1); render(); })))),
     h("div", { class: "row" }, button("Download files", save, { class: "primary", disabled: !ready }), button("Copy install message", copy, { disabled: !ready })),
     ui.done && h("p", { role: "status" }, ui.done),
     h("ol", {}, ["Download the files.", "Open your project in your agent.", "Copy the install message, paste it there and send it.", "Start a new chat in that project. The rules are on."].map((s) => h("li", {}, s))));

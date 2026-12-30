@@ -94,10 +94,14 @@ def main() -> int:
 
     result = subprocess.run([sys.executable, str(checks / "check_rules.py"), "--all"], capture_output=True, text=True)
     before: dict[str, list[str]] = {}
-    for line in result.stdout.splitlines():
-        if " " in line:
-            name = line.split(" ", 1)[0]
-            before.setdefault(name, []).append(line)
+    if result.returncode != 0:
+        for line in result.stdout.splitlines():
+            if not line.strip() or line.startswith("SKIPPED  ") or line.startswith("Command check "):
+                continue
+            if " " in line:
+                name = line.split(" ", 1)[0]
+                if (project / name).exists():
+                    before.setdefault(name, []).append(line)
     (checks / "before.json").write_text(json.dumps(before, indent=2) + "\n", encoding="utf-8")
 
     print(f"Installed into {project}")

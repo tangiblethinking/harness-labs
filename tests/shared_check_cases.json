@@ -1,0 +1,216 @@
+[
+  {
+    "name": "must_contain_all passes when all values exist",
+    "check": {
+      "type": "must_contain_all",
+      "values": [
+        "date",
+        "region",
+        "revenue"
+      ],
+      "number": null,
+      "files": [
+        "*.csv"
+      ],
+      "look_in": "whole_file"
+    },
+    "file": "metrics.csv",
+    "text": "date,region,revenue\n2026-12-30,west,100\n",
+    "expectPass": true
+  },
+  {
+    "name": "must_contain_all fails when any value is missing",
+    "check": {
+      "type": "must_contain_all",
+      "values": [
+        "date",
+        "region",
+        "revenue"
+      ],
+      "number": null,
+      "files": [
+        "*.csv"
+      ],
+      "look_in": "whole_file"
+    },
+    "file": "metrics.csv",
+    "text": "date,notes\n2026-12-30,x\n",
+    "expectPass": false
+  },
+  {
+    "name": "case_sensitive distinguishes brand casing",
+    "check": {
+      "type": "must_contain",
+      "values": [
+        "Next.js"
+      ],
+      "number": null,
+      "files": [
+        "*.md"
+      ],
+      "look_in": "whole_file",
+      "case_sensitive": true
+    },
+    "file": "post.md",
+    "text": "We use next.js here.",
+    "expectPass": false
+  },
+  {
+    "name": "case_sensitive passes on exact casing",
+    "check": {
+      "type": "must_contain",
+      "values": [
+        "Next.js"
+      ],
+      "number": null,
+      "files": [
+        "*.md"
+      ],
+      "look_in": "whole_file",
+      "case_sensitive": true
+    },
+    "file": "post.md",
+    "text": "We use Next.js here.",
+    "expectPass": true
+  },
+  {
+    "name": "first_heading scope limits headline max_words without counting body",
+    "check": {
+      "type": "max_words",
+      "values": [],
+      "number": 6,
+      "files": [
+        "*.md"
+      ],
+      "look_in": "whole_file",
+      "scope": "first_heading"
+    },
+    "file": "post.md",
+    "text": "# Short Launch Headline\n\nThis body paragraph has far more than six words and should not fail the headline limit check.\n",
+    "expectPass": true
+  },
+  {
+    "name": "first_heading scope catches overly long headline",
+    "check": {
+      "type": "max_words",
+      "values": [],
+      "number": 6,
+      "files": [
+        "*.md"
+      ],
+      "look_in": "whole_file",
+      "scope": "first_heading"
+    },
+    "file": "post.md",
+    "text": "# This Headline Definitely Has Way More Than Six Words\n\nShort body.\n",
+    "expectPass": false
+  },
+  {
+    "name": "csv_required_columns fails when columns are missing",
+    "check": {
+      "type": "csv_required_columns",
+      "values": [
+        "date",
+        "region",
+        "revenue",
+        "orders"
+      ],
+      "number": null,
+      "files": [
+        "*.csv"
+      ],
+      "look_in": "whole_file"
+    },
+    "file": "bad.csv",
+    "text": "date,notes\n2026-12-30,oops\n",
+    "expectPass": false
+  },
+  {
+    "name": "csv_required_columns passes when all columns exist",
+    "check": {
+      "type": "csv_required_columns",
+      "values": [
+        "date",
+        "region",
+        "revenue",
+        "orders"
+      ],
+      "number": null,
+      "files": [
+        "*.csv"
+      ],
+      "look_in": "whole_file"
+    },
+    "file": "metrics.csv",
+    "text": "date,region,revenue,orders\n2026-12-30,west,100,2\n",
+    "expectPass": true
+  },
+  {
+    "name": "json_required_keys validates nested keys",
+    "check": {
+      "type": "json_required_keys",
+      "values": [
+        "pipeline",
+        "version",
+        "required_columns"
+      ],
+      "number": null,
+      "files": [
+        "*.json"
+      ],
+      "look_in": "whole_file"
+    },
+    "file": "config.json",
+    "text": "{\"pipeline\":\"etl\",\"version\":\"1.0\",\"required_columns\":[\"date\"]}",
+    "expectPass": true
+  },
+  {
+    "name": "json_required_keys catches missing key",
+    "check": {
+      "type": "json_required_keys",
+      "values": [
+        "pipeline",
+        "version",
+        "owner"
+      ],
+      "number": null,
+      "files": [
+        "*.json"
+      ],
+      "look_in": "whole_file"
+    },
+    "file": "config.json",
+    "text": "{\"pipeline\":\"etl\",\"version\":\"1.0\"}",
+    "expectPass": false
+  },
+  {
+    "name": "img_alt_required catches Next.js <Image> missing alt",
+    "check": {
+      "type": "img_alt_required",
+      "values": [],
+      "number": null,
+      "files": [
+        "*.{tsx,jsx,html}"
+      ],
+      "look_in": "whole_file"
+    },
+    "file": "app/page.tsx",
+    "text": "<main><Image src=\"/hero.png\" width={400} height={200} /></main>",
+    "expectPass": false
+  },
+  {
+    "name": "img_alt_required passes Next.js <Image> and <img> with alt",
+    "check": {
+      "type": "img_alt_required",
+      "values": [],
+      "number": null,
+      "files": [
+        "*.{tsx,jsx,html}"
+      ],
+      "look_in": "whole_file"
+    },
+    "file": "app/page.tsx",
+    "text": "<main><Image src=\"/hero.png\" alt=\"Hero banner\" width={400} height={200} /><img src=\"/x.svg\" alt=\"Icon\" /></main>",
+    "expectPass": true
+  }
+]

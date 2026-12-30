@@ -139,7 +139,7 @@ export const SCHEMAS = {
     kind: one("check", "permission", "person"),
     reason: text,
     check: maybe(obj({
-      type: one("must_contain", "must_not_contain", "must_match", "must_not_match", "max_count", "only_allowed", "max_words", "min_words"),
+      type: one("must_contain", "must_contain_all", "must_not_contain", "must_match", "must_not_match", "max_count", "only_allowed", "max_words", "min_words", "csv_required_columns", "json_required_keys", "img_alt_required"),
       values: list(text), number: maybe({ type: "number" }), files: list(text),
       look_in: one("everything", "visible_text"), pass_example: text, fail_example: text,
     })),
@@ -238,11 +238,11 @@ export const testKey = (key, provider = "gemini", proxyBase = "") => {
 
 export function buildRequest(model, job, facts, material, instruction, readLinks) {
   const input = [];
-  if (job !== "enforce") {
-    for (const m of material) {
-      input.push({ type: "text", text: m.kind === "text" ? `<material name=${JSON.stringify(m.name)}>\n${m.text}\n</material>` : `Next file: ${m.name}` });
-      if (m.kind !== "text") input.push({ type: m.kind, data: m.data, mime_type: m.type });
-    }
+  for (const m of material) {
+    if (job === "enforce" && m.kind !== "text") continue;
+    const text = job === "enforce" ? m.text.slice(0, 2000) : m.text;
+    input.push({ type: "text", text: m.kind === "text" ? `<material name=${JSON.stringify(m.name)}>\n${text}\n</material>` : `Next file: ${m.name}` });
+    if (m.kind !== "text") input.push({ type: m.kind, data: m.data, mime_type: m.type });
   }
   input.push({ type: "text", text: `<project>\n${JSON.stringify(facts, null, 1)}\n</project>` });
   return {
