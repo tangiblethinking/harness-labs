@@ -104,19 +104,43 @@ def main() -> int:
         ci_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ci_src, ci_dst)
 
+    # Check scripts and data files bundled with this harness. Existing project files are kept.
+    bundled = load(KIT / "rules.json").get("bundled_files", [])
+    placed, kept = [], []
+    for item in bundled if isinstance(bundled, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not isinstance(item.get("content"), str):
+            continue
+        rel = item["path"]
+        parts = rel.split("/")
+        if rel.startswith("/") or "\\" in rel or any(part in ("", ".", "..") for part in parts) or parts[0] in (".git", AGENT_FOLDER):
+            continue
+        target = project / rel
+        if target.exists():
+            kept.append(rel)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(item["content"], encoding="utf-8")
+        placed.append(rel)
+
     result = subprocess.run([sys.executable, str(checks / "check_rules.py"), "--all"], capture_output=True, text=True)
     before: dict[str, list[str]] = {}
     if result.returncode != 0:
         for line in result.stdout.splitlines():
             if not line.strip() or line.startswith("SKIPPED  ") or line.startswith("Command check "):
                 continue
-            if " " in line:
+            if line.startswith("(project) "):
+                before.setdefault("(project)", []).append(line)
+            elif " " in line:
                 name = line.split(" ", 1)[0]
                 if (project / name).exists():
                     before.setdefault(name, []).append(line)
     (checks / "before.json").write_text(json.dumps(before, indent=2) + "\n", encoding="utf-8")
 
     print(f"Installed into {project}")
+    if placed:
+        print("Copied bundled check files: " + ", ".join(placed))
+    if kept:
+        print("Kept existing project files instead of bundled copies: " + ", ".join(kept))
     if before:
         print("Existing files that already break a rule (left alone until edited):")
         for lines in before.values():

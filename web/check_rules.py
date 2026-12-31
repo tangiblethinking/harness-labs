@@ -33,6 +33,12 @@ SKIP_DIRS = {"node_modules", ".git", AGENT_FOLDER.name, ".next", ".venv", "venv"
 LATE = {"must_contain", "must_contain_all", "must_match", "min_words", "csv_required_columns", "json_required_keys"}
 MAX_BYTES = 2_000_000
 MAX_STOP_REFUSALS = 5
+PROJECT = "(project)"
+
+
+def is_any_file(check: dict) -> bool:
+    """A check that passes when at least one matching file meets it."""
+    return check.get("match") == "any_file" or check.get("scope") == "any_file"
 
 
 def visible_text(name: str, text: str) -> str:
@@ -205,7 +211,9 @@ def problems_in(path: str, text: str, rules: list[dict], finished: bool) -> list
     return [
         f"{path} {problem}. Rule: {rule['rule']}"
         for rule in rules
-        if (finished or rule["check"]["type"] not in LATE) and any(file_matches(p, path) for p in rule["check"]["files"])
+        if not is_any_file(rule["check"])
+        and (finished or rule["check"]["type"] not in LATE)
+        and any(file_matches(p, path) for p in rule["check"]["files"])
         for problem in run_check(rule["check"], path, text)
     ]
 
@@ -229,6 +237,35 @@ def read(path: Path) -> str | None:
     return text
 
 
+def any_file_problems(root: Path, rules: list[dict]) -> list[str]:
+    """Rules that need at least one matching file to meet them. Checked only when finishing."""
+    problems: list[str] = []
+    for rule in rules:
+        check = rule["check"]
+        if not is_any_file(check):
+            continue
+        satisfied = False
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for file in files:
+                path = Path(folder) / file
+                name = path.relative_to(root).as_posix()
+                if name.rsplit("/", 1)[-1].lower() == "agents.md":
+                    continue
+                if not any(file_matches(p, name) for p in check["files"]):
+                    continue
+                text, _ = read_with_status(path)
+                if text is not None and not run_check(check, name, text):
+                    satisfied = True
+                    break
+            if satisfied:
+                break
+        if not satisfied:
+            where = ", ".join(check["files"])
+            problems.append(f"{PROJECT} no file matching {where} meets the rule (at least one must). Rule: {rule['rule']}")
+    return problems
+
+
 def scan_detailed(root: Path, rules: list[dict]) -> tuple[dict[str, list[str]], list[str]]:
     found: dict[str, list[str]] = {}
     skipped: list[str] = []
@@ -245,6 +282,9 @@ def scan_detailed(root: Path, rules: list[dict]) -> tuple[dict[str, list[str]], 
                 problems = problems_in(name, text, rules, True)
                 if problems:
                     found[name] = problems
+    project = any_file_problems(root, rules)
+    if project:
+        found[PROJECT] = project
     return found, skipped
 
 
@@ -372,6 +412,8 @@ def before_tool(event: dict, root: Path) -> int:
 def detect_deleted_files(root: Path, earlier: dict) -> list[str]:
     deleted: list[str] = []
     for rel in earlier.keys():
+        if rel == PROJECT:
+            continue
         if not (root / rel).exists():
             deleted.append(f"Deleted tracked file: {rel}")
     return deleted

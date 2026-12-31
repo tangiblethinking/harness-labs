@@ -1,5 +1,5 @@
 // The wizard's screens. Every decision goes through a button the person presses.
-import { STARTER_PACKS, TOPICS, acceptRule, applyStarterPack, attachAnalysis, attachEnforcement, bibliography, decideEnforcement, deleteRule, editRule, enforcementProblem, enforcementSummary, exportRulesJson, importRulesJson, installMessage, makeFiles, newState, propose, restoreRule, setManualEnforcement, slug, summarizeProjectFiles, testRulesAgainstFiles, zip } from "./core.js";
+import { STARTER_PACKS, TOPICS, acceptRule, applyStarterPack, attachAnalysis, attachEnforcement, bibliography, decideEnforcement, deleteRule, editRule, enforcementProblem, enforcementSummary, isAnyFile, ruleTier, exportRulesJson, importRulesJson, installMessage, makeFiles, newState, propose, restoreRule, setManualEnforcement, slug, summarizeProjectFiles, testRulesAgainstFiles, zip } from "./core.js";
 import { AiError, MODELS, PROVIDERS, ask, createKeyPool, testKey } from "./ai.js";
 
 const STEPS = ["Your project", "Questions", "Rules", "Files"];
@@ -741,7 +741,7 @@ function startManual(rule, kind) {
   } else {
     ui.manual[rule.id] = {
       kind: "check", type: "must_not_contain", files: "*.*", values: "", number: "10",
-      look_in: "whole_file", scope: "whole_file", case_sensitive: false, pass_example: "", fail_example: "", reason: "Manual automatic check", error: "",
+      look_in: "whole_file", scope: "whole_file", match: "each_file", case_sensitive: false, pass_example: "", fail_example: "", reason: "Manual automatic check", error: "",
     };
   }
   render();
@@ -765,7 +765,7 @@ function manualBuilder(rule) {
         permission: null,
         check: {
           type: m.type, files, values, number: Number.isFinite(number) ? number : null,
-          look_in: m.look_in, scope: m.scope || "whole_file", case_sensitive: Boolean(m.case_sensitive),
+          look_in: m.look_in, scope: m.scope || "whole_file", ...(m.match === "any_file" ? { match: "any_file" } : {}), case_sensitive: Boolean(m.case_sensitive),
           pass_example: m.pass_example, fail_example: m.fail_example,
         },
       };
@@ -786,6 +786,10 @@ function manualBuilder(rule) {
       h("div", { class: "row", role: "group", "aria-label": "Scope" },
         SCOPES.map(([id, label]) =>
           button(label, () => { m.scope = id; render(); }, { class: m.scope === id ? "primary" : null, "aria-pressed": String(m.scope === id) }))),
+      h("div", { class: "row", role: "group", "aria-label": "How many files must meet this check" },
+        [["each_file", "Every matching file"], ["any_file", "At least one matching file"]].map(([id, label]) =>
+          button(label, () => { m.match = id; render(); }, { class: (m.match || "each_file") === id ? "primary" : null, "aria-pressed": String((m.match || "each_file") === id) }))),
+      m.match === "any_file" && h("p", { class: "hint" }, "Passes when at least one matching file meets the check. Checked before finishing, not when a file is saved."),
       h("div", { class: "row", role: "group", "aria-label": "Options" },
         [["whole_file", "Raw text"], ["visible_text", "Visible text (HTML)"]].map(([id, label]) =>
           button(label, () => { m.look_in = id; render(); }, { class: m.look_in === id ? "primary" : null, "aria-pressed": String(m.look_in === id) })),
@@ -814,12 +818,23 @@ function enforcement(rule) {
     if (rule.enforcementState === "failed" && hasActiveKey()) return h("div", { class: "challenge" }, h("p", {}, "The AI could not build a check. You can retry or build one manually."), h("div", { class: "row" }, button("Try again", () => act(() => { rule.enforcementState = "waiting"; })), button("Create check manually", () => startManual(rule, "check")), button("Add tool block", () => startManual(rule, "permission"))));
     return h("div", { class: "challenge" }, h("p", { role: "status" }, hasActiveKey() ? "Working out whether a program can check this rule, or create one manually below." : "Judged by a person unless you add an automatic check or tool block below."), manualButtons);
   }
+  if (e.kind === "command") return h("div", { class: "challenge" }, h("p", {}, h("strong", {}, "Must pass before finishing. "), "No file check: the project command checks enforce this rule before finishing."), manualButtons);
   if (e.kind === "person") return h("div", { class: "challenge" }, h("p", {}, h("strong", {}, "You judge this one. "), e.reason), manualButtons);
   const problem = enforcementProblem(e), change = (name) => (v) => { e.check[name] = v; e.approved = false; render(); };
   const c = e.check;
   return h("div", { class: "challenge" },
     c && e.kind === "check" && [
-      h("p", {}, h("strong", {}, "Proposed check. "), `Refuses ${c.files.join(", ")} files that ${FINDS[c.type]} ${/words/.test(c.type) ? c.number : c.type === "max_count" ? `${c.values[0]} (limit ${c.number})` : (c.type === "only_allowed" ? c.values.slice(1) : c.values).join(", ")}.`),
+      h("p", {}, h("strong", {}, "Proposed check. "), isAnyFile(c)
+        ? "Passes when at least one file matching " + c.files.join(", ") + " meets it. Checked before finishing, not when a file is saved."
+        : `Refuses ${c.files.join(", ")} files that ${FINDS[c.type]} ${/words/.test(c.type) ? c.number : c.type === "max_count" ? `${c.values[0]} (limit ${c.number})` : (c.type === "only_allowed" ? c.values.slice(1) : c.values).join(", ")}.`),
+      h("p", { class: "hint" }, "Tier: " + ({ blocked: "Blocked on save", finish: "Must pass before finishing", person: "Judged by a person" })[ruleTier(rule)] + "."),
+      h("div", { class: "row", role: "group", "aria-label": "How many files must meet this check" },
+        [["each_file", "Every matching file"], ["any_file", "At least one matching file"]].map(([id, label]) =>
+          button(label, () => {
+            if (id === "any_file") { c.match = "any_file"; if (c.scope === "any_file") c.scope = "whole_file"; }
+            else { delete c.match; if (c.scope === "any_file") c.scope = "whole_file"; }
+            render();
+          }, { "aria-pressed": String(isAnyFile(c) === (id === "any_file")), class: isAnyFile(c) === (id === "any_file") ? "primary" : null }))),
       h("p", {}, e.reason),
       box("bad-" + rule.id, "It must refuse this", c.fail_example, change("fail_example"), { rows: 3 }),
       box("good-" + rule.id, "It must allow this", c.pass_example, change("pass_example"), { rows: 3 }),
@@ -870,11 +885,12 @@ function filesStep() {
         render();
       })),
     state.commandChecks.length > 0 && h("ul", { class: "plain" }, state.commandChecks.map((c, i) =>
-      h("li", {}, h("span", {}, `${c.label} (opt-in enabled)`), button("Remove", () => { state.commandChecks.splice(i, 1); render(); })))),
+      h("li", {}, h("span", {}, `${c.label}: ${c.command.join(" ")}${c.enabled === false ? " (disabled)" : ""}`), button("Remove", () => { state.commandChecks.splice(i, 1); render(); })))),
     (() => {
       const s = enforcementSummary(state);
       return h("section", { class: "challenge", "aria-label": "Enforcement summary" },
         h("h3", {}, "What is prevented, detected, or left to people"),
+        h("ul", { "aria-label": "Rules by tier" }, s.tierCounts.map((x) => h("li", {}, x))),
         h("p", {}, h("strong", {}, "Prevented before it happens")),
         h("ul", {}, s.prevented.map((x) => h("li", {}, x))),
         h("p", {}, h("strong", {}, "Detected before finishing & in CI")),
