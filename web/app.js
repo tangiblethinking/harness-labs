@@ -788,7 +788,7 @@ function manualBuilder(rule) {
           button(label, () => { m.scope = id; render(); }, { class: m.scope === id ? "primary" : null, "aria-pressed": String(m.scope === id) }))),
       h("div", { class: "row", role: "group", "aria-label": "How many files must meet this check" },
         [["each_file", "Every matching file"], ["any_file", "At least one matching file"]].map(([id, label]) =>
-          button(label, () => { m.match = id; render(); }, { class: (m.match || "each_file") === id ? "primary" : null, "aria-pressed": String((m.match || "each_file") === id) }))),
+          button(label, () => { m.match = id; render(); }, { class: null, "aria-pressed": String((m.match || "each_file") === id) }))),
       m.match === "any_file" && h("p", { class: "hint" }, "Passes when at least one matching file meets the check. Checked before finishing, not when a file is saved."),
       h("div", { class: "row", role: "group", "aria-label": "Options" },
         [["whole_file", "Raw text"], ["visible_text", "Visible text (HTML)"]].map(([id, label]) =>
@@ -834,7 +834,7 @@ function enforcement(rule) {
             if (id === "any_file") { c.match = "any_file"; if (c.scope === "any_file") c.scope = "whole_file"; }
             else { delete c.match; if (c.scope === "any_file") c.scope = "whole_file"; }
             render();
-          }, { "aria-pressed": String(isAnyFile(c) === (id === "any_file")), class: isAnyFile(c) === (id === "any_file") ? "primary" : null }))),
+          }, { "aria-pressed": String(isAnyFile(c) === (id === "any_file")), class: null }))),
       h("p", {}, e.reason),
       box("bad-" + rule.id, "It must refuse this", c.fail_example, change("fail_example"), { rows: 3 }),
       box("good-" + rule.id, "It must allow this", c.pass_example, change("pass_example"), { rows: 3 }),
