@@ -219,6 +219,7 @@ function keyPanel() {
         h("input", { id: "keyFile", type: "file", accept: ".txt", class: "hidden", onchange: async (e) => { if (e.target.files[0]) saveKey(await e.target.files[0].text()); } }),
         keys.length > 0 && button("Download keys", () => download(new Blob([geminiPool.rawKeys().join("\n")], { type: "text/plain" }), "gemini-keys.txt")),
         h("a", { class: "button", href: p.keyUrl, target: "_blank", rel: "noopener" }, "Get a key")),
+      h("p", { class: "hint" }, "Add as many keys as you like; there is no limit. Paste one at a time, or several at once (one per line)."),
       h("p", { class: "hint" }, "Note: Google's quota is per Google Cloud project, not per key. To add capacity, each key must come from a different Google Cloud project or Google account."),
       h("p", { class: "hint" }, p.privacyNote),
       keyResult()));
@@ -275,7 +276,7 @@ async function saveKey(raw) {
   if (ui.checking) return;
   const p = activeProvider();
   if (p.id === "gemini") {
-    const candidates = String(raw ?? "").split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean);
+    const candidates = String(raw ?? "").split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
     if (!candidates.length) { ui.keyNote = badKey("Paste your Google Gemini key first."); return render(); }
     ui.checking = true;
     ui.keyNote = { ok: true, text: candidates.length > 1 ? `Checking ${candidates.length} Google Gemini keys...` : "Checking Google Gemini key..." };

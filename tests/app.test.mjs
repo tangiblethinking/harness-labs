@@ -581,3 +581,12 @@ test("browser checker aligns per-file occurrence granularity with Python checker
   assert.equal(report.findings.length, 1);
   assert.equal(report.findings[0].problem, "<img> tag has empty alt text (3 occurrences)");
 });
+
+test("hidden file inputs can never cover or intercept clicks on nearby buttons", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../web/app.css", import.meta.url), "utf8");
+  const rule = css.match(/\.hidden\s*\{([^}]*)\}/)?.[1] ?? "";
+  for (const needed of ["pointer-events: none", "overflow: hidden", "clip-path: inset(50%)", "width: 1px", "height: 1px"]) {
+    assert.ok(rule.includes(needed), `.hidden must include ${needed}`);
+  }
+});
