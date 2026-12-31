@@ -84,10 +84,11 @@ const button = (label, onclick, props) => h("button", { type: "button", onclick,
 
 // Every box a person can type in is made here, so tests can hold the list to
 // the boxes that were approved.
-function box(id, label, value, oninput, { rows, type, hint, placeholder } = {}) {
+function box(id, label, value, oninput, { rows, type, hint, placeholder, onenter } = {}) {
   const field = rows
     ? h("textarea", { id, rows: String(rows), placeholder, oninput: (e) => oninput(e.target.value) })
-    : h("input", { id, type: type ?? "text", autocomplete: "off", placeholder, oninput: (e) => oninput(e.target.value) });
+    : h("input", { id, type: type ?? "text", autocomplete: "off", placeholder, oninput: (e) => oninput(e.target.value),
+        onkeydown: onenter ? (e) => { if (e.key === "Enter") { e.preventDefault(); onenter(e.target.value); } } : null });
   field.value = value;
   if (hint) field.setAttribute("aria-describedby", id + "-hint");
   return h("div", { class: "field" }, h("label", { for: id }, label), hint && h("p", { class: "hint", id: id + "-hint" }, hint), field);
@@ -96,13 +97,20 @@ function box(id, label, value, oninput, { rows, type, hint, placeholder } = {}) 
 function render() {
   const active = document.activeElement, id = active?.id, range = id && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
   const open = new Set([...document.querySelectorAll("details[open]")].map((d) => d.id));
-  document.getElementById("app").replaceChildren(
+  // Keep the page where it is: replacing the whole app briefly collapses the page height, which made the browser
+  // jump to the top so a second click landed on "Add files" (file picker) instead of the button that was pressed.
+  const app = document.getElementById("app");
+  const scrollX = window.scrollX || 0, scrollY = window.scrollY || 0;
+  if (app.style && app.offsetHeight) app.style.minHeight = app.offsetHeight + "px";
+  app.replaceChildren(
     h("nav", { "aria-label": "Steps" }, STEPS.map((name, i) => button(`${i + 1}. ${name}${i === 2 && undecided() ? ` (${undecided()} to decide)` : ""}`, () => go(i), { id: "step" + i, "aria-current": state.step === i ? "step" : null, disabled: i > 0 && !state.outcome.trim() }))),
     activityPanel(),
     h("div", { class: "columns" }, h("main", {}, [projectStep, questionStep, rulesStep, filesStep][state.step]()), outputPanel()),
     keyPanel(),
   );
   for (const d of document.querySelectorAll("details")) if (open.has(d.id)) d.open = true;
+  if (app.style) app.style.minHeight = "";
+  if (typeof window.scrollTo === "function" && (scrollX || scrollY)) window.scrollTo(scrollX, scrollY);
   const again = id && document.getElementById(id);
   if (again) {
     again.focus({ preventScroll: true });
@@ -204,7 +212,7 @@ function keyPanel() {
             button("Down", () => moveGeminiKey(i, 1), { disabled: i === keys.length - 1, "aria-label": `Move key ${k.masked} down` }),
             button("Remove", () => removeGeminiKey(i), { "aria-label": `Remove key ${k.masked}` })));
       })),
-      box("key", keys.length ? "Add another Google Gemini API key" : "Your Google Gemini API key", ui.keyDraft, (v) => { ui.keyDraft = v; }, { type: "password", hint: p.keyHint }),
+      box("key", keys.length ? "Add another Google Gemini API key" : "Your Google Gemini API key", ui.keyDraft, (v) => { ui.keyDraft = v; }, { type: "password", hint: p.keyHint, onenter: (v) => { if (!ui.checking) saveKey(v); } }),
       h("div", { class: "row" },
         button(keys.length ? "Add key" : "Save key", () => saveKey(ui.keyDraft), { class: "primary", disabled: ui.checking }),
         h("label", { class: "button", for: "keyFile" }, "Use a key file"),
@@ -226,7 +234,7 @@ function keyPanel() {
   }
   return wrap(`Optional: Connect an AI key (${p.name}) — or skip and write rules & checks manually in Step 3`, h("section", { class: "key", "aria-label": "AI provider key" },
     switcher,
-    box("key", `Your ${p.name} API key`, ui.keyDraft, (v) => { ui.keyDraft = v; }, { type: "password", hint: p.keyHint }),
+    box("key", `Your ${p.name} API key`, ui.keyDraft, (v) => { ui.keyDraft = v; }, { type: "password", hint: p.keyHint, onenter: (v) => { if (!ui.checking) saveKey(v); } }),
     h("div", { class: "row" },
       button("Save key", () => saveKey(ui.keyDraft), { class: "primary", disabled: ui.checking }),
       h("label", { class: "button", for: "keyFile" }, "Use a key file"),
@@ -264,6 +272,7 @@ const badKey = (text) => ({ ok: false, text });
 const keyResult = () => ui.keyNote && h("p", { class: ui.keyNote.ok ? "hint" : "problem", role: ui.keyNote.ok ? "status" : "alert" }, ui.keyNote.text);
 
 async function saveKey(raw) {
+  if (ui.checking) return;
   const p = activeProvider();
   if (p.id === "gemini") {
     const candidates = String(raw ?? "").split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean);
