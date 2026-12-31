@@ -148,5 +148,14 @@ class CheckParityAndRuntimeTest(unittest.TestCase):
             self.assertEqual(entries[1]["tool"], "NotebookEdit")
 
 
+    def test_summarize_problems_matches_browser_granularity(self) -> None:
+        mod = _load_checker()
+        html = '<img src="a.png" alt=""><img src="b.png" alt=""><img src="c.png" alt="">'
+        raw = mod.run_check({"type": "img_alt_required", "files": ["*.html"], "values": [], "number": None, "look_in": "whole_file"}, "page.html", html)
+        self.assertEqual(len(raw), 3)
+        summarized = mod.summarize_problems(raw)
+        self.assertEqual(summarized, ["<img> tag has empty alt text (3 occurrences)"])
+
+
 if __name__ == "__main__":
     unittest.main()

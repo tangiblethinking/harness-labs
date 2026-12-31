@@ -112,3 +112,16 @@ footer .credit { margin-top: .5rem; font-size: .86rem; opacity: .85; }
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
   gap: .75rem;
 }
+
+.key-list { list-style: none; padding: 0; margin: .75rem 0 1rem; display: flex; flex-direction: column; gap: .5rem; }
+.key-item { display: flex; flex-wrap: wrap; align-items: center; gap: .625rem; padding: .5rem .75rem; background: var(--bg); border: 1px solid var(--line); border-radius: .5rem; }
+.key-pos { font-weight: 600; min-width: 5.5rem; }
+.key-mask { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: .125rem .375rem; background: var(--panel); border-radius: .25rem; }
+.key-status { font-size: .875rem; font-weight: 600; padding: .125rem .5rem; border-radius: 999px; border: 1px solid var(--line); }
+.key-status.ready { border-color: #2e7d32; color: #2e7d32; }
+.key-status.in-use { background: var(--main); color: var(--on-main); border-color: var(--main); }
+.key-status.cooling { border-color: #b26a00; color: #b26a00; }
+.key-status.exhausted { border-color: #b26a00; color: #b26a00; }
+.key-status.invalid { border-color: var(--bad); color: var(--bad); }
+.key-actions { margin-left: auto; display: inline-flex; gap: .375rem; }
+.key-actions button { min-height: 2rem; padding: .25rem .625rem; font-size: .875rem; }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import * as core from "../web/core.js";
-import { AiError, MODELS, PROVIDERS, SCHEMAS, ask, buildRequest, fits, testKey } from "../web/ai.js";
+import { AiError, MODELS, PROVIDERS, SCHEMAS, ask, buildRequest, createKeyPool, fits, maskKey, nextMidnightPT, testKey } from "../web/ai.js";
 
 const root = join(import.meta.dirname, "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -28,7 +28,8 @@ test("accept, edit and delete work", () => {
   core.acceptRule(s, a.id);
   assert.equal(a.status, "accepted");
   core.editRule(s, a.id, "one, changed");
-  assert.deepEqual([a.text, a.status, a.analysisState], ["one, changed", "draft", "waiting"], "an edited rule is undecided and challenged again");
+  assert.deepEqual([a.text, a.status, a.edited], ["one, changed", "accepted", true], "editing an accepted rule keeps it accepted and in the files");
+  assert.ok(Object.values(core.makeFiles(s)).join("").includes("one, changed"), "edited accepted rule remains in generated files");
 
   core.acceptRule(s, b.id);
   core.deleteRule(s, b.id);
@@ -455,4 +456,128 @@ test("Batch 4: protective baseline, enforcement summary, CI workflow, Codex/Curs
   assert.ok(files["AGENTS.md"].includes("Prevented before it happens"));
   assert.ok(files["AGENTS.md"].includes("Detected before finishing & in CI"));
   assert.ok(files["AGENTS.md"].includes("Left to people"));
+});
+
+test("Gemini multi-key rotation: order, cooling (503), exhausted (429), invalid (400/401/403), model fallback, and all-exhausted messaging", async (t) => {
+  let fakeNow = Date.UTC(2026, 11, 31, 18, 0, 0); // 10:00 AM PT
+  const pool = createKeyPool(["key-primary-1111", "key-second-2222", "key-third-3333"], { now: () => fakeNow });
+
+  assert.equal(maskKey("key-primary-1111"), "••••1111");
+  assert.deepEqual(pool.getKeys().map((k) => k.masked), ["••••1111", "••••2222", "••••3333"]);
+
+  // Reorder: move second key up to primary, then back down
+  pool.moveKey(1, -1);
+  assert.deepEqual(pool.rawKeys(), ["key-second-2222", "key-primary-1111", "key-third-3333"]);
+  pool.moveKey(0, 1);
+  assert.deepEqual(pool.rawKeys(), ["key-primary-1111", "key-second-2222", "key-third-3333"]);
+
+  // Case 1: Primary key returns 401 (invalid) -> marked invalid immediately & dropped; second key succeeds
+  const calls1 = standIn(t, [
+    [401, { error: { message: "API key not valid." } }],
+    [200, reply(personRule)],
+  ]);
+  const r1 = await ask("enforce", {}, [], pool, "", 0);
+  assert.deepEqual(r1, personRule);
+  assert.deepEqual(calls1.map((c) => c.headers["x-goog-api-key"]), ["key-primary-1111", "key-second-2222"]);
+  assert.equal(pool.getKeys()[0].status, "invalid");
+  assert.equal(pool.getKeys()[1].status, "ready");
+
+  // Case 2: Second key returns 503 on all models -> tries faster models first, then marks key Cooling (60s) and rotates to third key
+  const calls2 = standIn(t, [
+    ...Array(MODELS.length).fill([503, { error: { message: "Overloaded" } }]),
+    [200, reply(personRule)],
+  ]);
+  const r2 = await ask("enforce", {}, [], pool, "", 0);
+  assert.deepEqual(r2, personRule);
+  assert.deepEqual(calls2.slice(0, MODELS.length).map((c) => c.body.model), MODELS, "tries all models in order on key 2 before rotating");
+  assert.equal(calls2[MODELS.length].headers["x-goog-api-key"], "key-third-3333");
+  assert.equal(pool.getKeys()[1].status, "cooling");
+  assert.equal(pool.getKeys()[1].until, fakeNow + 60_000);
+
+  // Case 3: Third key returns 429 on all models -> marks key Exhausted until midnight PT; all keys now unavailable
+  standIn(t, Array(MODELS.length).fill([429, { error: { message: "Quota exceeded per day" } }]));
+  await assert.rejects(ask("enforce", {}, [], pool, "", 0), (e) => e instanceof AiError && /cooling down/i.test(e.message));
+  assert.equal(pool.getKeys()[2].status, "exhausted");
+  assert.equal(pool.getKeys()[2].until, nextMidnightPT(fakeNow));
+
+  // After 61s, second key recovers from Cooling back to Ready
+  fakeNow += 61_000;
+  assert.equal(pool.getKeys()[1].status, "ready");
+  assert.equal(pool.getKeys()[2].status, "exhausted");
+
+  // Exhaust second key too -> all-exhausted error mentions daily quota & midnight Pacific
+  standIn(t, Array(MODELS.length).fill([429, { error: { message: "Quota exceeded" } }]));
+  await assert.rejects(ask("enforce", {}, [], pool, "", 0), (e) => e instanceof AiError && /daily quota/i.test(e.message) && /midnight Pacific/i.test(e.message));
+
+  // After midnight PT, exhausted keys reset to Ready
+  fakeNow = nextMidnightPT(fakeNow) + 1000;
+  assert.equal(pool.getKeys()[1].status, "ready");
+  assert.equal(pool.getKeys()[2].status, "ready");
+  assert.equal(pool.getKeys()[0].status, "invalid", "invalid key stays invalid");
+});
+
+test("MODELS order puts fast/free models before gemini-helium and SCHEMAS.enforce supports scope & case_sensitive", () => {
+  assert.notEqual(MODELS[0], "gemini-helium");
+  assert.equal(MODELS.at(-1), "gemini-helium");
+  const validWithNewFields = {
+    kind: "check",
+    reason: "Keep H1 short and preserve brand casing.",
+    check: {
+      type: "must_contain_all",
+      values: ["Next.js", "React"],
+      number: null,
+      files: ["*.{tsx,md}"],
+      look_in: "everything",
+      scope: "first_heading",
+      case_sensitive: true,
+      pass_example: "# Next.js and React",
+      fail_example: "# next.js only",
+    },
+    permission: null,
+  };
+  assert.ok(fits(SCHEMAS.enforce, validWithNewFields));
+});
+
+test("summarizeProjectFiles returns full path tree and prioritizes config, prompt, server, and data files", () => {
+  const files = [];
+  for (let i = 0; i < 95; i++) {
+    files.push({ path: `assets/item-${String(i).padStart(3, "0")}.txt`, text: "filler" });
+  }
+  files.push(
+    { path: "package-lock.json", text: "{}" },
+    { path: "package.json", text: '{"name":"demo"}' },
+    { path: "src/lib/full-rewrite-prompt.txt", text: "Never fabricate resume facts." },
+    { path: "api/chat.ts", text: "export default function handler() {}" },
+    { path: "data/master.json", text: '{"projects":[]}' },
+  );
+  const summary = core.summarizeProjectFiles(files);
+  assert.equal(summary.paths.length, 100, "full path tree is preserved without 80-file truncation");
+  const samplePaths = summary.samples.map((s) => s.path);
+  assert.ok(samplePaths.includes("package.json"));
+  assert.ok(samplePaths.includes("src/lib/full-rewrite-prompt.txt"));
+  assert.ok(samplePaths.includes("api/chat.ts"));
+  assert.ok(samplePaths.includes("data/master.json"));
+  assert.ok(!samplePaths.includes("package-lock.json"));
+});
+
+test("browser checker aligns per-file occurrence granularity with Python checker", () => {
+  const s = core.newState();
+  s.outcome = "Images have alt text";
+  s.projectFiles = [
+    { path: "scripts/install-page.html", size: 120, text: '<img src="a.png" alt=""><img src="b.png" alt=""><img src="c.png" alt="">' },
+  ];
+  const r = core.propose(s, "Every image must have alt text", "manual");
+  core.acceptRule(s, r.id);
+  core.setManualEnforcement(s, r.id, {
+    kind: "check",
+    reason: "img alt",
+    permission: null,
+    check: {
+      type: "img_alt_required", files: ["*.html"], values: [], number: null, look_in: "whole_file",
+      pass_example: '<img src="a.png" alt="ok">', fail_example: '<img src="a.png" alt="">',
+    },
+  });
+  const report = core.testRulesAgainstFiles(s);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].problem, "<img> tag has empty alt text (3 occurrences)");
 });

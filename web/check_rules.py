@@ -273,8 +273,13 @@ def run_command_checks(root: Path, doc: dict) -> list[str]:
     return failures
 
 
+def summarize_problems(problems: list[str]) -> list[str]:
+    counts = Counter(problems)
+    return [f"{p} ({counts[p]} occurrences)" if counts[p] > 1 else p for p in dict.fromkeys(problems)]
+
+
 def added(new: list[str], old: list[str]) -> list[str]:
-    return list(dict.fromkeys((Counter(new) - Counter(old)).elements()))
+    return summarize_problems(list((Counter(new) - Counter(old)).elements()))
 
 
 
@@ -412,7 +417,7 @@ def main() -> int:
         before_file = HERE / "before.json"
         earlier = json.loads(before_file.read_text(encoding="utf-8")) if before_file.exists() else {}
         deleted = detect_deleted_files(root, earlier)
-        out = [p for problems in found.values() for p in dict.fromkeys(problems)] + deleted + cmd_failures
+        out = [p for problems in found.values() for p in summarize_problems(problems)] + deleted + cmd_failures
         for item in skipped:
             print(f"SKIPPED  {item}")
         log_audit("cli_all", "refuse" if out else "allow", {"problems": len(out), "skipped": len(skipped)})

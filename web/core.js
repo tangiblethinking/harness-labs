@@ -38,7 +38,7 @@ export function propose(state, text, from) {
 
 export function attachAnalysis(state, id, text, analysis) {
   const rule = find(state, id);
-  if (!rule || rule.text !== text || rule.status !== "draft") return false;
+  if (!rule || rule.text !== text || rule.status !== "draft" || rule.analysisState === "skipped") return false;
   rule.analysis = analysis;
   rule.analysisState = analysis ? "done" : "failed";
   rule.replies = [];
@@ -58,7 +58,7 @@ export function bibliography(analysis, links = []) {
 
 export function attachEnforcement(state, id, text, result) {
   const rule = find(state, id);
-  if (!rule || rule.text !== text || rule.status !== "accepted") return false;
+  if (!rule || rule.text !== text || rule.status !== "accepted" || rule.enforcement?.approved) return false;
   rule.enforcement = result ? { ...result, approved: false } : null;
   rule.enforcementState = result ? "done" : "failed";
   return true;
@@ -76,6 +76,7 @@ export function acceptRule(state, id, useSuggestion = false) {
     rule.concern = rule.analysis && (s?.decision === "CHANGE" || rule.analysis.verdict === "NO") ? oneLine(rule.analysis.verdict_reason) : "";
   }
   rule.status = "accepted";
+  rule.edited = false;
   rule.enforcement = null;
   rule.enforcementState = "waiting";
 }
@@ -84,7 +85,17 @@ export function editRule(state, id, text) {
   const rule = find(state, id);
   text = oneLine(text);
   if (!text || text === rule.text) return false;
-  Object.assign(rule, { text, original: "", status: "draft", analysis: null, analysisState: "waiting", concern: "", enforcement: null, enforcementState: "", replies: [] });
+  if (rule.status === "accepted") {
+    const keepEnforcement = Boolean(rule.enforcement?.approved);
+    Object.assign(rule, {
+      text,
+      original: "",
+      edited: true,
+      ...(keepEnforcement ? {} : { enforcement: null, enforcementState: "waiting" }),
+    });
+    return true;
+  }
+  Object.assign(rule, { text, original: "", edited: false, status: "draft", analysis: null, analysisState: "waiting", concern: "", enforcement: null, enforcementState: "", replies: [] });
   return true;
 }
 
@@ -338,6 +349,12 @@ export function enforcementProblem(e) {
   return "";
 }
 
+export function summarizeProblems(problems) {
+  const counts = new Map();
+  for (const p of problems) counts.set(p, (counts.get(p) || 0) + 1);
+  return [...counts.entries()].map(([p, n]) => (n > 1 ? `${p} (${n} occurrences)` : p));
+}
+
 export function testRulesAgainstFiles(state) {
   const files = [
     ...(state.projectFiles ?? []).map((f) => ({ path: f.path, text: f.text })),
@@ -353,7 +370,7 @@ export function testRulesAgainstFiles(state) {
     for (const r of active) {
       if (r.check.files.some((p) => fileMatches(p, file.path))) {
         matchedAny = true;
-        for (const problem of runCheck(r.check, file.path, file.text)) {
+        for (const problem of summarizeProblems(runCheck(r.check, file.path, file.text))) {
           findings.push({ file: file.path, ruleId: r.id, rule: r.rule, problem });
         }
       }
@@ -363,6 +380,19 @@ export function testRulesAgainstFiles(state) {
   return { totalFiles: files.length, checkedFiles, activeChecks: active.length, findings };
 }
 
+function projectFilePriority(path) {
+  const p = String(path || "").toLowerCase();
+  const base = p.split("/").pop() || "";
+  if (/package-lock\.json|yarn\.lock|pnpm-lock\.yaml|\.lock$|\.min\.(js|css)$|\.svg$/.test(p)) return -10;
+  let score = 0;
+  if (/^(package\.json|vercel\.json|tsconfig\.json|pyproject\.toml|requirements\.txt|dockerfile|next\.config\.|vite\.config\.|wrangler\.toml)/.test(base)) score += 100;
+  if (/prompt|system|instruction|agents\.md|claude\.md|rules\.json/.test(p)) score += 95;
+  if (/^(api|server|src\/(api|server|lib)|lib|app\/api)\//.test(p) || /^(app\.py|server\.(js|ts)|route\.(js|ts))$/.test(base)) score += 80;
+  if (/^(data|schemas?)\//.test(p) || /\.(json|csv|sql|prisma|graphql|ya?ml)$/.test(base)) score += 65;
+  if (/^readme\.md$/.test(base)) score += 60;
+  return score;
+}
+
 export function summarizeProjectFiles(projectFiles) {
   if (!projectFiles?.length) return null;
   const exts = {};
@@ -370,11 +400,16 @@ export function summarizeProjectFiles(projectFiles) {
     const ext = f.path.includes(".") ? "." + f.path.split(".").pop().toLowerCase() : "(none)";
     exts[ext] = (exts[ext] || 0) + 1;
   }
+  const ranked = [...projectFiles]
+    .map((f, i) => ({ f, i, score: projectFilePriority(f.path) }))
+    .sort((a, b) => (b.score - a.score) || (a.i - b.i));
+  const preferred = ranked.filter((x) => x.score >= 0);
+  const chosen = (preferred.length >= 16 ? preferred : ranked).slice(0, 16).map((x) => x.f);
   return {
     file_count: projectFiles.length,
     extensions: exts,
-    paths: projectFiles.slice(0, 80).map((f) => f.path),
-    samples: projectFiles.slice(0, 8).map((f) => ({ path: f.path, excerpt: f.text.slice(0, 600) })),
+    paths: projectFiles.map((f) => f.path),
+    samples: chosen.map((f) => ({ path: f.path, excerpt: f.text.slice(0, 1200) })),
   };
 }
 

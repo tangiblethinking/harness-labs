@@ -1,6 +1,6 @@
 // The wizard's screens. Every decision goes through a button the person presses.
 import { STARTER_PACKS, TOPICS, acceptRule, applyStarterPack, attachAnalysis, attachEnforcement, bibliography, decideEnforcement, deleteRule, editRule, enforcementProblem, enforcementSummary, exportRulesJson, importRulesJson, installMessage, makeFiles, newState, propose, restoreRule, setManualEnforcement, slug, summarizeProjectFiles, testRulesAgainstFiles, zip } from "./core.js";
-import { AiError, MODELS, PROVIDERS, ask, testKey } from "./ai.js";
+import { AiError, MODELS, PROVIDERS, ask, createKeyPool, testKey } from "./ai.js";
 
 const STEPS = ["Your project", "Questions", "Rules", "Files"];
 const BASE = typeof location !== "undefined" && (location.pathname === "/harness" || location.pathname.startsWith("/harness/")) ? "/harness" : "";
@@ -25,11 +25,35 @@ const EXAMPLES = [
   },
 ];
 const KEY = "gemini-key";
+const GEMINI_KEYS = "gemini-keys";
 const PROVIDER_KEY = "harness-provider";
 const keyStorageName = (p) => (p === "gemini" ? KEY : "harness-key-" + p);
 function readProvider() { try { const p = localStorage.getItem(PROVIDER_KEY); return p && PROVIDERS[p] ? p : "gemini"; } catch { return "gemini"; } }
 function readKey(provider = readProvider()) { try { return localStorage.getItem(keyStorageName(provider)) ?? ""; } catch { return ""; } }
+function readGeminiKeys() {
+  try {
+    const raw = localStorage.getItem(GEMINI_KEYS);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map((k) => String(k ?? "").trim()).filter(Boolean);
+      } catch { /* fall through to legacy single key */ }
+    }
+    const legacy = (localStorage.getItem(KEY) ?? "").trim();
+    return legacy ? [legacy] : [];
+  } catch { return []; }
+}
+function writeGeminiKeys(keys) {
+  try {
+    localStorage.setItem(GEMINI_KEYS, JSON.stringify(keys));
+    if (keys.length) localStorage.setItem(KEY, keys[0]);
+    else localStorage.removeItem(KEY);
+  } catch { /* ignore */ }
+}
+const geminiPool = createKeyPool(readGeminiKeys());
 const activeProvider = () => PROVIDERS[ui.provider] ?? PROVIDERS.gemini;
+const hasActiveKey = () => (ui.provider === "gemini" ? geminiPool.getKeys().some((k) => k.status !== "invalid") : Boolean(ui.key));
+const activeKeyArg = () => (ui.provider === "gemini" ? geminiPool : ui.key);
 const MAX_FILES = 14_000_000; // Gemini takes about 20 MB in one request, and files grow by a third on the way
 const DOCUMENTS = {
   pdf: "application/pdf", doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -39,7 +63,7 @@ const DOCUMENTS = {
 };
 
 const state = newState();
-const ui = { provider: readProvider(), key: readKey(), keyDraft: "", keyNote: null, checking: false, jobs: [], thrownAway: [], asking: false, error: "", fileNote: "", importNote: "", folderNote: "", cmdText: "", working: false, workError: "", editing: {}, manual: {}, tab: "AGENTS.md", done: "" };
+const ui = { provider: readProvider(), key: readKey(), keyDraft: "", keyNote: null, checking: false, jobs: [], thrownAway: [], asking: false, error: "", fileNote: "", importNote: null, folderNote: "", cmdText: "", working: false, workError: "", editing: {}, manual: {}, tab: "AGENTS.md", done: "" };
 let instruction = "", programs = null;
 
 // ---------- drawing ----------
@@ -94,6 +118,9 @@ function go(step) {
   const title = document.querySelector("main h2");
   title.focus();
   title.scrollIntoView({ block: "nearest" });
+  if (step === 1 && hasActiveKey() && !state.question && !state.done && !ui.asking) {
+    nextQuestion();
+  }
 }
 
 const heading = (text) => h("h2", { tabindex: "-1" }, text);
@@ -116,6 +143,34 @@ function selectProvider(id) {
   render();
 }
 
+function formatResetTime(untilMs) {
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(new Date(untilMs));
+  } catch {
+    return "midnight PT";
+  }
+}
+
+function keyStatusLabel(k) {
+  if (k.inUse) return { text: "In use", cls: "in-use" };
+  if (k.status === "cooling") {
+    const secs = Math.max(1, Math.ceil((k.until - Date.now()) / 1000));
+    return { text: `Cooling (${secs}s)`, cls: "cooling" };
+  }
+  if (k.status === "exhausted") {
+    return { text: `Exhausted until ${formatResetTime(k.until)}`, cls: "exhausted" };
+  }
+  if (k.status === "invalid") {
+    return { text: "Invalid", cls: "invalid" };
+  }
+  return { text: "Ready", cls: "ready" };
+}
+
 function keyPanel() {
   const p = activeProvider();
   const switcher = h("div", { class: "row providers", role: "group", "aria-label": "AI provider" },
@@ -126,8 +181,41 @@ function keyPanel() {
       }),
     ),
   );
-  const wrap = (summary, body) => h("details", { id: "keyDetails", class: "key-details", open: Boolean(ui.keyNote && !ui.key) },
+  const wrap = (summary, body) => h("details", { id: "keyDetails", class: "key-details", open: Boolean(ui.keyNote && !hasActiveKey()) },
     h("summary", {}, summary), body);
+
+  if (ui.provider === "gemini") {
+    const keys = geminiPool.getKeys();
+    const readyCount = keys.filter((k) => k.status === "ready").length;
+    const inUse = keys.find((k) => k.inUse);
+    const summary = keys.length
+      ? `Optional AI interview: ${keys.length} Google Gemini ${keys.length === 1 ? "key" : "keys"} saved (${readyCount} ready${inUse ? `, using ${inUse.masked}` : ""})`
+      : "Optional: Connect Google Gemini key(s) — or skip and write rules & checks manually in Step 3";
+    return wrap(summary, h("section", { class: "key", "aria-label": "AI provider key" },
+      switcher,
+      keys.length > 0 && h("ol", { class: "key-list", "aria-label": "Saved Gemini keys" }, keys.map((k, i) => {
+        const st = keyStatusLabel(k);
+        return h("li", { class: "key-item" },
+          h("span", { class: "key-pos" }, `#${i + 1}${i === 0 ? " Primary" : ""}`),
+          h("code", { class: "key-mask" }, k.masked),
+          h("span", { class: `key-status ${st.cls}`, "data-key-index": String(i) }, st.text),
+          h("span", { class: "key-actions" },
+            button("Up", () => moveGeminiKey(i, -1), { disabled: i === 0, "aria-label": `Move key ${k.masked} up` }),
+            button("Down", () => moveGeminiKey(i, 1), { disabled: i === keys.length - 1, "aria-label": `Move key ${k.masked} down` }),
+            button("Remove", () => removeGeminiKey(i), { "aria-label": `Remove key ${k.masked}` })));
+      })),
+      box("key", keys.length ? "Add another Google Gemini API key" : "Your Google Gemini API key", ui.keyDraft, (v) => { ui.keyDraft = v; }, { type: "password", hint: p.keyHint }),
+      h("div", { class: "row" },
+        button(keys.length ? "Add key" : "Save key", () => saveKey(ui.keyDraft), { class: "primary", disabled: ui.checking }),
+        h("label", { class: "button", for: "keyFile" }, "Use a key file"),
+        h("input", { id: "keyFile", type: "file", accept: ".txt", class: "hidden", onchange: async (e) => { if (e.target.files[0]) saveKey(await e.target.files[0].text()); } }),
+        keys.length > 0 && button("Download keys", () => download(new Blob([geminiPool.rawKeys().join("\n")], { type: "text/plain" }), "gemini-keys.txt")),
+        h("a", { class: "button", href: p.keyUrl, target: "_blank", rel: "noopener" }, "Get a key")),
+      h("p", { class: "hint" }, "Note: Google's quota is per Google Cloud project, not per key. To add capacity, each key must come from a different Google Cloud project or Google account."),
+      h("p", { class: "hint" }, p.privacyNote),
+      keyResult()));
+  }
+
   if (ui.key) {
     return wrap(`Optional AI interview: ${p.name} key saved in this browser`, h("section", { class: "key", "aria-label": "AI provider key" },
       switcher,
@@ -148,11 +236,75 @@ function keyPanel() {
     keyResult()));
 }
 
+function drawKeyPanel() {
+  const old = document.getElementById("keyDetails");
+  if (!old) return;
+  const wasOpen = old.open;
+  const next = keyPanel();
+  if (wasOpen) next.open = true;
+  old.replaceWith(next);
+}
+
+function moveGeminiKey(index, delta) {
+  if (geminiPool.moveKey(index, delta)) {
+    writeGeminiKeys(geminiPool.rawKeys());
+    render();
+  }
+}
+
+function removeGeminiKey(index) {
+  if (geminiPool.removeKey(index)) {
+    writeGeminiKeys(geminiPool.rawKeys());
+    ui.keyNote = null;
+    render();
+  }
+}
+
 const badKey = (text) => ({ ok: false, text });
 const keyResult = () => ui.keyNote && h("p", { class: ui.keyNote.ok ? "hint" : "problem", role: ui.keyNote.ok ? "status" : "alert" }, ui.keyNote.text);
 
 async function saveKey(raw) {
-  const key = raw.trim(), p = activeProvider();
+  const p = activeProvider();
+  if (p.id === "gemini") {
+    const candidates = String(raw ?? "").split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (!candidates.length) { ui.keyNote = badKey("Paste your Google Gemini key first."); return render(); }
+    ui.checking = true;
+    ui.keyNote = { ok: true, text: candidates.length > 1 ? `Checking ${candidates.length} Google Gemini keys...` : "Checking Google Gemini key..." };
+    render();
+    let added = 0;
+    const errors = [];
+    for (const key of candidates) {
+      if (geminiPool.rawKeys().includes(key)) {
+        errors.push("That key is already in your list.");
+        continue;
+      }
+      try {
+        await testKey(key, "gemini", BASE);
+        geminiPool.addKey(key);
+        added++;
+      } catch (error) {
+        errors.push(message(error));
+      }
+    }
+    if (added > 0) {
+      writeGeminiKeys(geminiPool.rawKeys());
+      ui.keyDraft = "";
+      ui.keyNote = errors.length
+        ? { ok: true, text: `Added ${added} Google Gemini key(s). Some were skipped: ${errors[0]}` }
+        : { ok: true, text: added > 1 ? `Added ${added} Google Gemini keys.` : "Google Gemini key works and was added." };
+    } else {
+      ui.keyNote = badKey(errors[0] || "Could not validate Google Gemini key.");
+    }
+    ui.checking = false;
+    render();
+    if (added > 0) {
+      if (state.step === 1 && !state.question && !state.done) nextQuestion();
+      work();
+    }
+    return;
+  }
+
+  const key = raw.trim();
   if (!key) { ui.keyNote = badKey(`Paste your ${p.name} key first.`); return render(); }
   ui.checking = true;
   ui.keyNote = { ok: true, text: `Checking ${p.name} key...` };
@@ -192,14 +344,16 @@ const listen = (job) => (event) => {
   job.resumes = event.type === "waiting" ? Date.now() + event.ms : 0;
   if (event.type === "trying") {
     job.round = event.round;
+    job.keyMasked = event.keyMasked || "";
     job.current = job.tries.find((t) => t.model === event.model);
     if (!job.current) job.tries.push(job.current = { model: event.model });
-    Object.assign(job.current, { state: "working", message: "", google: "" });
+    Object.assign(job.current, { state: "working", message: "", google: "", keyMasked: event.keyMasked || "" });
   } else if (event.type !== "waiting") {
     Object.assign(job.current, { state: event.type, message: event.busy ? "Google's servers are too busy." : event.message, google: event.google });
     if (event.discarded) throwAway(job.title, event.model, event.message, event.discarded);
   }
   drawActivity();
+  if (ui.provider === "gemini") drawKeyPanel();
 };
 
 function endJob(job, result) {
@@ -241,6 +395,19 @@ function drawActivity() {
 setInterval(() => {
   const clocks = document.querySelectorAll("#activity .clock");
   ui.jobs.forEach((job, i) => { if (!job.ended && clocks[i]) clocks[i].textContent = clock(job); });
+  if (ui.provider === "gemini") {
+    const keys = geminiPool.getKeys();
+    const badges = document.querySelectorAll("#keyDetails .key-status");
+    if (badges.length && keys.some((k) => k.status === "cooling")) {
+      keys.forEach((k, i) => {
+        if (badges[i]) {
+          const st = keyStatusLabel(k);
+          badges[i].textContent = st.text;
+          badges[i].className = `key-status ${st.cls}`;
+        }
+      });
+    }
+  }
 }, 1000);
 
 // ---------- asking the AI ----------
@@ -258,17 +425,17 @@ function facts() {
 }
 
 async function nextQuestion() {
-  if (ui.asking || !ui.key) return render();
+  if (ui.asking || !hasActiveKey()) return render();
   Object.assign(ui, { asking: true, error: "" });
   state.question = null;
   render();
   const job = startJob("Choosing the next question.");
   try {
-    const reply = await ask("next", facts(), state.material, ui.key, instruction, undefined, listen(job), ui.provider, BASE);
+    const reply = await ask("next", facts(), state.material, activeKeyArg(), instruction, undefined, listen(job), ui.provider, BASE);
     endJob(job, reply.rules.length ? `Done. New rules suggested: ${reply.rules.length}.` : "Done.");
     Object.assign(state, { question: reply.question, topics: reply.topics, done: reply.done || !reply.question, answer: "" });
     for (const r of reply.rules) propose(state, r.text, r.from);
-    ui.error = reply.linksUnread ? "Gemini could not open your links. Paste the important parts as an answer, or add them as files." : "";
+    ui.error = reply.linksUnread ? `${activeProvider().name} could not open your links. Paste the important parts as an answer, or add them as files.` : "";
   } catch (error) {
     endJob(job, "Stopped.");
     failed(error, "error");
@@ -280,25 +447,25 @@ async function nextQuestion() {
 
 function failed(error, place) {
   ui[place] = message(error);
-  if (error.badKey) { const key = ui.key; dropKey(); ui.keyDraft = key; ui.keyNote = badKey(message(error)); }
+  if (error.badKey && ui.provider !== "gemini") { const key = ui.key; dropKey(); ui.keyDraft = key; ui.keyNote = badKey(message(error)); }
 }
 
 // One request at a time, because the free tier limits how fast they can go.
 async function work() {
-  if (ui.working || !ui.key) return;
+  if (ui.working || !hasActiveKey()) return;
   ui.working = true;
   ui.workError = "";
   for (;;) {
     const waiting = state.rules.find((r) => r.status === "accepted" && r.enforcementState === "waiting");
     const batch = waiting ? [waiting] : state.rules.filter((r) => r.status === "draft" && r.analysisState === "waiting").slice(0, 3);
-    if (!batch.length || !ui.key) break;
+    if (!batch.length || !hasActiveKey()) break;
     const sent = batch.map(({ id, text }) => ({ id, text }));
     for (const r of batch) r[waiting ? "enforcementState" : "analysisState"] = "busy";
     render();
     let reply = null;
     const job = startJob(waiting ? "Looking for a way to check an accepted rule." : `Challenging ${sent.length === 1 ? "1 rule" : sent.length + " rules"}.`);
     try {
-      reply = await ask(waiting ? "enforce" : "analyze", waiting ? { ...facts(), rules: undefined, accepted_rule: sent[0].text } : { ...facts(), rules_to_analyze: sent }, state.material, ui.key, instruction, undefined, listen(job), ui.provider, BASE);
+      reply = await ask(waiting ? "enforce" : "analyze", waiting ? { ...facts(), rules: undefined, accepted_rule: sent[0].text } : { ...facts(), rules_to_analyze: sent }, state.material, activeKeyArg(), instruction, undefined, listen(job), ui.provider, BASE);
       endJob(job, "Done.");
       if (!waiting) state.outcomeQuestion = reply.outcome_question ?? "";
     } catch (error) {
@@ -351,8 +518,8 @@ function projectStep() {
     state.material.length > 0 && h("ul", { class: "plain" }, state.material.map((m, i) => h("li", {}, h("span", {}, m.name), button("Remove", () => { state.material.splice(i, 1); render(); }, { "aria-label": `Remove ${m.name}` })))),
     ui.fileNote && h("p", { class: "problem", role: "alert" }, ui.fileNote),
     h("div", { class: "row" },
-      button(ui.key ? "Continue to AI interview" : "Write rules directly", () => { if (ui.key) { go(1); if (!state.question && !state.done) nextQuestion(); } else { go(2); } }, { class: "primary", id: "continue", disabled: !state.outcome.trim() }),
-      !ui.key && button("Use AI interview instead", () => { const d = document.getElementById("keyDetails"); if (d) { d.open = true; d.scrollIntoView({ block: "nearest" }); } document.getElementById("key")?.focus(); }, { disabled: !state.outcome.trim() })));
+      button(hasActiveKey() ? "Continue to AI interview" : "Write rules directly", () => { if (hasActiveKey()) { go(1); } else { go(2); } }, { class: "primary", id: "continue", disabled: !state.outcome.trim() }),
+      !hasActiveKey() && button("Use AI interview instead", () => { const d = document.getElementById("keyDetails"); if (d) { d.open = true; d.scrollIntoView({ block: "nearest" }); } document.getElementById("key")?.focus(); }, { disabled: !state.outcome.trim() })));
 }
 
 async function addFiles(files) {
@@ -405,10 +572,10 @@ function questionStep() {
   const record = (answer) => { state.answers.push({ question: q.text, answer }); state.done = false; nextQuestion(); };
   const named = (status) => state.topics.filter((t) => t.status === status).map((t) => TOPICS[t.topic]).join(", ");
   return h("section", {}, heading("Questions"),
-    !ui.key && h("p", {}, "Add your Gemini key above and the AI will start asking. Without it, you can still write rules yourself in step 3."),
+    !hasActiveKey() && h("p", {}, `Add your ${activeProvider().name} key below and the AI will start asking. Without it, you can still write rules yourself in step 3.`),
     ui.asking && h("p", { role: "status" }, "The AI is reading what you gave it. The next question appears here."),
     ui.error && h("p", { class: "problem", role: "alert" }, ui.error),
-    ui.key && !ui.asking && !q && !state.done && h("div", { class: "row" }, button("Try again", nextQuestion, { class: "primary" })),
+    hasActiveKey() && !ui.asking && !q && !state.done && h("div", { class: "row" }, button("Try again", nextQuestion, { class: "primary" })),
     q && [
       box("answer", q.text, state.answer, (v) => { state.answer = v; }, { rows: 4, hint: q.why }),
       q.examples.length > 0 && h("div", { class: "row", role: "group", "aria-label": "Example answers" }, q.examples.map((x) => button(x, () => { state.answer = x; render(); document.getElementById("answer").focus(); }, { class: "example" }))),
@@ -435,7 +602,7 @@ function rulesStep() {
       Object.values(STARTER_PACKS).map((pack) =>
         button(`+ ${pack.name}`, () => {
           const added = applyStarterPack(state, pack.id);
-          ui.importNote = added ? `Added ${added} rule(s) from the ${pack.name} starter pack.` : `${pack.name} starter pack rules are already added.`;
+          ui.importNote = { ok: true, text: added ? `Added ${added} rule(s) from the ${pack.name} starter pack.` : `${pack.name} starter pack rules are already added.` };
           render();
         }, { class: "example", title: pack.description }))),
     ui.workError && h("p", { class: "problem", role: "alert" }, ui.workError),
@@ -458,12 +625,12 @@ function rulesStep() {
           const f = e.target.files?.[0];
           if (!f) return;
           const res = importRulesJson(state, await f.text());
-          ui.importNote = res.ok ? `Imported ${res.count} rule(s) from ${f.name}.` : res.error;
+          ui.importNote = res.ok ? { ok: true, text: `Imported ${res.count} rule(s) from ${f.name}.` } : { ok: false, text: res.error };
           e.target.value = "";
           render();
         },
       })),
-    ui.importNote && h("p", { class: ui.importNote.startsWith("Imported") ? "hint" : "problem", role: "status" }, ui.importNote),
+    ui.importNote && h("p", { class: ui.importNote.ok ? "hint" : "problem", role: ui.importNote.ok ? "status" : "alert" }, ui.importNote.text),
     deleted.length > 0 && h("details", { id: "deleted" }, h("summary", {}, `Deleted rules (${deleted.length})`),
       h("ul", { class: "plain" }, deleted.map((r) => h("li", {}, h("span", {}, r.text), button("Put back", () => act(() => restoreRule(state, r.id)), { "aria-label": `Put back: ${r.text}` }))))),
     h("div", { class: "row" }, button("Go to files", () => go(3), { class: "primary" })));
@@ -471,7 +638,7 @@ function rulesStep() {
 
 function ruleCard(rule) {
   const a = rule.analysis, draft = rule.status === "draft", editing = rule.id in ui.editing;
-  const thinking = Boolean(ui.key) && ["waiting", "busy"].includes(rule.analysisState);
+  const thinking = hasActiveKey() && ["waiting", "busy"].includes(rule.analysisState);
   const better = a?.suggestion.decision === "CHANGE" && a.suggestion.text.trim();
   return h("article", { class: draft ? "rule" : "rule accepted", "aria-label": rule.text },
     h("p", { class: "status" }, draft ? "Undecided" : "Accepted"),
@@ -481,15 +648,20 @@ function ruleCard(rule) {
           button("Save", () => act(() => { editRule(state, rule.id, ui.editing[rule.id]); delete ui.editing[rule.id]; }), { class: "primary" }),
           button("Cancel", () => { delete ui.editing[rule.id]; render(); }))]
       : [h("h3", {}, rule.text), rule.from && h("p", { class: "hint" }, `From: ${rule.from}`)],
-    draft && thinking && h("p", { role: "status" }, "The AI is challenging this rule. This can take a few minutes."),
-    draft && !ui.key && !a && h("p", { class: "hint" }, "Not challenged by the AI, because there is no key."),
-    draft && ui.key && rule.analysisState === "failed" && h("div", { class: "row" }, h("p", { class: "problem" }, "The AI could not challenge this rule."), button("Try again", () => act(() => { rule.analysisState = "waiting"; }))),
+    draft && thinking && h("p", { role: "status" }, "The AI is challenging this rule. You can accept it now or skip AI review."),
+    draft && rule.analysisState === "skipped" && !a && h("p", { class: "hint" }, "AI review skipped."),
+    draft && !hasActiveKey() && !a && h("p", { class: "hint" }, "Not challenged by the AI, because there is no key."),
+    draft && hasActiveKey() && rule.analysisState === "failed" && h("div", { class: "row" }, h("p", { class: "problem" }, "The AI could not challenge this rule."), button("Try again", () => act(() => { rule.analysisState = "waiting"; }))),
     draft && a && challenge(rule, a),
     !editing && h("div", { class: "row" },
       draft && better && button("Accept the AI's version", () => act(() => acceptRule(state, rule.id, true)), { class: "primary" }),
-      draft && button(better ? "Accept mine as written" : "Accept", () => act(() => acceptRule(state, rule.id)), { class: better ? null : "primary", disabled: thinking }),
+      draft && button(better ? "Accept mine as written" : "Accept", () => act(() => acceptRule(state, rule.id)), { class: better ? null : "primary" }),
+      draft && thinking && button("Skip AI review", () => act(() => { rule.analysisState = "skipped"; })),
       button("Edit", () => { ui.editing[rule.id] = rule.text; render(); document.getElementById("edit-" + rule.id).focus(); }),
       button("Delete", () => act(() => deleteRule(state, rule.id)))),
+    !draft && rule.edited && h("div", { class: "row" },
+      h("p", { class: "hint" }, "Edited — still accepted and included in your files. Review its check below if the meaning changed."),
+      hasActiveKey() && button("Re-check with AI", () => act(() => { rule.edited = false; rule.enforcement = null; rule.enforcementState = "waiting"; }))),
     rule.concern && h("p", {}, h("strong", {}, "The AI's concern, kept on record: "), rule.concern),
     !draft && enforcement(rule));
 }
@@ -507,7 +679,7 @@ function challenge(rule, a) {
     points("Gaps and conflicts", a.gaps.filter((c) => !/^none found\.?$/i.test(c))),
     proof.length > 0 && [h("h4", {}, "What this is based on"), h("ul", {}, proof.map((e) => h("li", {}, h("strong", {}, e.supports ? "For the rule: " : "Against the rule: "), e.text, e.number ? [" ", h("a", { href: `#source-${rule.id}-${e.number}` }, `[${e.number}]`)] : " (a guess, no source)")))],
     sources.length > 0 && [h("h4", {}, "Sources"), h("ol", { class: "sources" }, sources.map((s, i) => h("li", { id: `source-${rule.id}-${i + 1}` },
-      s.url ? h("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.where) : s.where || "Your project", s.quote && ` “${s.quote}”`, " ", h("span", { class: s.confirmed === "yes" ? "hint" : "problem" }, s.web && s.confirmed === "no" ? "Not confirmed: Gemini did not open this page." : PROOF[s.confirmed]))))],
+      s.url ? h("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.where) : s.where || "Your project", s.quote && ` “${s.quote}”`, " ", h("span", { class: s.confirmed === "yes" ? "hint" : "problem" }, s.web && s.confirmed === "no" ? `Not confirmed: ${activeProvider().name} did not open this page.` : PROOF[s.confirmed]))))],
     a.questions.slice(0, 3).map((q, i) => box(`answer-${rule.id}-${i}`, q, replies[i] ?? "", (v) => { replies[i] = v; }, { rows: 2 })),
     a.questions.length > 0 && h("div", { class: "row" }, button("Answer and challenge again", () => {
       if (!replies.some((r) => r?.trim())) return;
@@ -629,8 +801,8 @@ function enforcement(rule) {
     button("Create check manually", () => startManual(rule, "check")),
     button("Add tool block", () => startManual(rule, "permission")));
   if (!e) {
-    if (rule.enforcementState === "failed" && ui.key) return h("div", { class: "challenge" }, h("p", {}, "The AI could not build a check. You can retry or build one manually."), h("div", { class: "row" }, button("Try again", () => act(() => { rule.enforcementState = "waiting"; })), button("Create check manually", () => startManual(rule, "check"))));
-    return h("div", { class: "challenge" }, h("p", { role: "status" }, ui.key ? "Working out whether a program can check this rule." : "Judged by a person unless you add an automatic check or tool block below."), !ui.key && manualButtons);
+    if (rule.enforcementState === "failed" && hasActiveKey()) return h("div", { class: "challenge" }, h("p", {}, "The AI could not build a check. You can retry or build one manually."), h("div", { class: "row" }, button("Try again", () => act(() => { rule.enforcementState = "waiting"; })), button("Create check manually", () => startManual(rule, "check")), button("Add tool block", () => startManual(rule, "permission"))));
+    return h("div", { class: "challenge" }, h("p", { role: "status" }, hasActiveKey() ? "Working out whether a program can check this rule, or create one manually below." : "Judged by a person unless you add an automatic check or tool block below."), manualButtons);
   }
   if (e.kind === "person") return h("div", { class: "challenge" }, h("p", {}, h("strong", {}, "You judge this one. "), e.reason), manualButtons);
   const problem = enforcementProblem(e), change = (name) => (v) => { e.check[name] = v; e.approved = false; render(); };
